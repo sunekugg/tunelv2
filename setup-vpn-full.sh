@@ -4430,7 +4430,8 @@ def check_user_access(user_id: int):
     return True, ""
 
 def check_user_create_quota(user_id: int):
-    if user_id == ADMIN_ID:
+    # Owner DAN admin tambahan bebas batas buat akun (bukan user biasa).
+    if is_admin(user_id):
         return True, ""
     now = int(time.time())
     with db_conn() as conn:
