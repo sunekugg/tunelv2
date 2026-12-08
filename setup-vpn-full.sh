@@ -2557,6 +2557,7 @@ def exec_ssh_sync(ssh, cmd: str, timeout: int = 60):
 
 def connect_remote_ssh(srv_row, temp_pass: str = None, timeout: int = 12):
     import paramiko
+
     target_ip = get_srv_ipv4(srv_row)
     port = int(srv_row["ssh_port"] or 22)
     user = srv_row["ssh_user"] if "ssh_user" in srv_row.keys() and srv_row["ssh_user"] else "root"
@@ -4035,6 +4036,84 @@ def get_detailed_login_data(srv_row) -> dict:
 EOF_EMBED_FILE
 chmod +x /etc/vpn-bot/vpn_engine.py 2>/dev/null || true
 
+cat << 'EOF_EMBED_FILE' > /etc/vpn-bot/button_style.py
+"""Warna tombol inline bot (Telegram Bot API 9.4 `style`).
+
+Satu tempat untuk semua keyboard: style ditempel otomatis saat
+InlineKeyboardMarkup dibuat, jadi tidak perlu menyentuh ratusan tombol.
+
+Pasang sekali di awal bot/main.py:
+    import bot.button_style  # noqa: F401
+
+Butuh aiogram >= 3.25 (field `style` ada di InlineKeyboardButton).
+Di aiogram lama modul ini no-op, bot tetap jalan tanpa warna.
+
+Aturan:
+  danger  (merah) : Hapus..., Panel Admin...
+  success (hijau) : info & cek — Akun Saya, Data Pemakaian, Info/Status Server,
+                    Referral, Wildcard, Sub Convert, Cek Status Bug/Host ISP,
+                    CEK IP PROXY, Cek User Online, Statistik, Log, Unlock,
+                    Reset Limit
+  primary (biru)  : sisanya — Buat SSH/Trojan/VLESS/VMess/ZiVPN, pilih server,
+                    durasi, limit IP, konfirmasi, Kembali, Batal, Tutup
+  Tidak ada tombol tanpa style.
+"""
+from __future__ import annotations
+
+import re
+
+from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
+
+STYLES = ("primary", "success", "danger")
+
+_DANGER = re.compile(r"Hapus|Panel Admin", re.I)
+_SUCCESS = re.compile(
+    r"Akun Saya|Data Pemakaian|Info Server|Status Server|Referral|Wildcard|"
+    r"Sub ?Convert|Cek Status Bug|Host ISP|IP Proxy|Cek User Online|Cek Online|"
+    r"Statistik|\bLog\b|Unlock|Reset Limit",
+    re.I,
+)
+
+
+def style_for_button(btn: InlineKeyboardButton) -> str:
+    """Warna satu tombol. Tidak pernah None: default primary."""
+    if getattr(btn, "style", None):  # sudah di-set manual oleh pemanggil
+        return btn.style
+    text = btn.text or ""
+    if _DANGER.search(text):
+        return "danger"
+    if _SUCCESS.search(text):
+        return "success"
+    return "primary"
+
+
+def _apply_styles(markup: InlineKeyboardMarkup) -> None:
+    for row in markup.inline_keyboard:
+        for btn in row:
+            btn.style = style_for_button(btn)
+
+
+def install() -> bool:
+    """Hook ke InlineKeyboardMarkup (idempoten). False = aiogram < 3.25."""
+    if "style" not in InlineKeyboardButton.model_fields:
+        return False
+    if getattr(InlineKeyboardMarkup, "_btn_style_installed", False):
+        return True
+    _prev = InlineKeyboardMarkup.model_post_init
+
+    def model_post_init(self, __context) -> None:  # type: ignore[override]
+        _prev(self, __context)
+        _apply_styles(self)
+
+    InlineKeyboardMarkup.model_post_init = model_post_init
+    InlineKeyboardMarkup._btn_style_installed = True
+    return True
+
+
+INSTALLED = install()
+EOF_EMBED_FILE
+chmod +x /etc/vpn-bot/button_style.py 2>/dev/null || true
+
 cat << 'EOF_EMBED_FILE' > /etc/vpn-bot/bot.py
 #!/usr/bin/env python3
 import asyncio
@@ -4084,6 +4163,7 @@ from aiogram.types import (
     FSInputFile,
     Message,
 )
+import button_style  # noqa: E402  warna tombol inline (Bot API 9.4 style)
 
 try:
     from aiogram.types import CopyTextButton
@@ -5924,6 +6004,48 @@ async def finalize_account_creation(msg_obj: Message, tg_user, srv, proto: str, 
 
 # === SUBMENU KATEGORI ADMIN (mengelompokkan 27 fitur menjadi 6 kategori) ===
 
+# === SUB-GRUP PANEL ADMIN (satu lapis tambahan, fitur lama tak diubah) ===
+# cb -> (judul layar, cb kategori induk, [(label, callback fitur lama), ...])
+_ADM_GROUPS = {
+    "adm_grp_srv_status": ("🖥️ INFO & STATUS", "adm_cat_server", [
+        ("🖥️ INFO VPS", "adm_info_vps"),
+        ("🟢 Cek User Online", "adm_online"),
+        ("🤖 Status Bot", "adm_toggle_bot"),
+    ]),
+    "adm_grp_srv_maint": ("🩺 PERAWATAN & RELAY", "adm_cat_server", [
+        ("🩺 Auto-Heal", "adm_autoheal_menu"),
+        ("🖥️ Kelola Multi-VPS", "adm_vps"),
+        ("🌍 Relay Multi-Negara", "adm_relays"),
+    ]),
+    "adm_grp_usr_mgr": ("👥 ADMIN & USER", "adm_cat_user", [
+        ("👥 Kelola Admin", "adm_admin_list"),
+        ("👥 Kelola User & ID", "adm_users"),
+        ("🏷️ Prefix Akun", "adm_prefix_menu"),
+    ]),
+    "adm_grp_usr_bulk": ("🧹 AKSI MASSAL", "adm_cat_user", [
+        ("🔄 Reset Limit Semua User", "adm_reset_all_quotas"),
+        ("🗑️ Hapus Semua Akun", "adm_del_all_menu"),
+    ]),
+}
+
+
+@router.callback_query(F.data.startswith("adm_grp_"))
+async def cb_adm_group(cb: CallbackQuery, state: FSMContext = None):
+    if not is_admin(cb.from_user.id):
+        return
+    if state:
+        await state.clear()
+    grp = _ADM_GROUPS.get(cb.data)
+    if not grp:
+        await cb.answer("Menu tidak dikenal.", show_alert=True)
+        return
+    title, parent_cb, items = grp
+    kb = [[InlineKeyboardButton(text=t, callback_data=c)] for t, c in items]
+    kb.append([InlineKeyboardButton(text="⬅️ Kembali", callback_data=parent_cb)])
+    await safe_edit_Basic(cb, f"<b>{title}</b>\n━━━━━━━━━━━━━━━━━━━━━━\nPilih menu:",
+                          parse_mode="HTML", reply_markup=InlineKeyboardMarkup(inline_keyboard=kb))
+
+
 @router.callback_query(F.data == "adm_cat_server")
 async def cb_adm_cat_server(cb: CallbackQuery, state: FSMContext = None):
     if not is_admin(cb.from_user.id):
@@ -5941,16 +6063,8 @@ async def cb_adm_cat_server(cb: CallbackQuery, state: FSMContext = None):
     )
     kb = [
         [
-            InlineKeyboardButton(text="🖥️ INFO VPS", callback_data="adm_info_vps"),
-            InlineKeyboardButton(text="🟢 Cek User Online", callback_data="adm_online")
-        ],
-        [
-            InlineKeyboardButton(text="🤖 Status Bot", callback_data="adm_toggle_bot"),
-            InlineKeyboardButton(text="🩺 Auto-Heal", callback_data="adm_autoheal_menu")
-        ],
-        [
-            InlineKeyboardButton(text="🖥️ Kelola Multi-VPS", callback_data="adm_vps"),
-            InlineKeyboardButton(text="🌍 Relay Multi-Negara", callback_data="adm_relays")
+            InlineKeyboardButton(text="🖥️ Info & Status", callback_data="adm_grp_srv_status"),
+            InlineKeyboardButton(text="🩺 Perawatan & Relay", callback_data="adm_grp_srv_maint")
         ]
     ]
     kb += _adm_sub_back(cb)
@@ -5973,15 +6087,8 @@ async def cb_adm_cat_user(cb: CallbackQuery, state: FSMContext = None):
     )
     kb = [
         [
-            InlineKeyboardButton(text="👥 Kelola Admin", callback_data="adm_admin_list"),
-            InlineKeyboardButton(text="👥 Kelola User & ID", callback_data="adm_users")
-        ],
-        [
-            InlineKeyboardButton(text="🏷️ Prefix Akun", callback_data="adm_prefix_menu")
-        ],
-        [
-            InlineKeyboardButton(text="🔄 Reset Limit Semua User", callback_data="adm_reset_all_quotas"),
-            InlineKeyboardButton(text="🗑️ Hapus Semua Akun", callback_data="adm_del_all_menu")
+            InlineKeyboardButton(text="👥 Admin & User", callback_data="adm_grp_usr_mgr"),
+            InlineKeyboardButton(text="🧹 Aksi Massal", callback_data="adm_grp_usr_bulk")
         ]
     ]
     kb += _adm_sub_back(cb)
@@ -10984,7 +11091,7 @@ python3 -m venv /etc/vpn-bot/venv
 # pilih versi sesuai Python. Di Python 3.8 tetap pakai 3.13 (fallback teks).
 PYVER=$(python3 -c 'import sys; print(f"{sys.version_info[0]}.{sys.version_info[1]}")')
 AIO_SPEC="aiogram>=3.0,<3.14"
-python3 -c 'import sys; raise SystemExit(0 if (sys.version_info[0],sys.version_info[1]) >= (3,9) else 1)' && AIO_SPEC="aiogram>=3.14,<3.15"
+python3 -c 'import sys; raise SystemExit(0 if (sys.version_info[0],sys.version_info[1]) >= (3,9) else 1)' && AIO_SPEC="aiogram>=3.25,<3.36"  # style tombol (Bot API 9.4) butuh >=3.25
 /etc/vpn-bot/venv/bin/pip install -U pip "$AIO_SPEC" paramiko aiohttp >/dev/null
 
 IFACE=$(ip route get 8.8.8.8 2>/dev/null | awk '{print $5; exit}')
@@ -12060,7 +12167,7 @@ python3 -m venv /etc/vpn-bot/venv
 # pilih versi sesuai Python. Di Python 3.8 tetap pakai 3.13 (fallback teks).
 PYVER=$(python3 -c 'import sys; print(f"{sys.version_info[0]}.{sys.version_info[1]}")')
 AIO_SPEC="aiogram>=3.0,<3.14"
-python3 -c 'import sys; raise SystemExit(0 if (sys.version_info[0],sys.version_info[1]) >= (3,9) else 1)' && AIO_SPEC="aiogram>=3.14,<3.15"
+python3 -c 'import sys; raise SystemExit(0 if (sys.version_info[0],sys.version_info[1]) >= (3,9) else 1)' && AIO_SPEC="aiogram>=3.25,<3.36"  # style tombol (Bot API 9.4) butuh >=3.25
 /etc/vpn-bot/venv/bin/pip install -U pip "$AIO_SPEC" paramiko aiohttp >/dev/null
 
 IFACE=$(ip route get 8.8.8.8 2>/dev/null | awk '{print $5; exit}')
