@@ -4543,6 +4543,33 @@ class BlockGroupCallback(BaseMiddleware):
         return
 dp.callback_query.middleware(BlockGroupCallback())
 
+# Panel admin hanya untuk owner. Admin tambahan (tabel admins) tetap boleh buat
+# akun & bebas limit, tapi tak bisa masuk / menekan tombol panel admin.
+_ADMIN_PANEL_PREFIXES = ("adm_", "del_admin:", "add_admin_start", "audit_log:",
+                         "do_unlock:", "toggle_cfg:", "set_cfg:", "quick_unl:",
+                         "uact:", "bind_grp:", "add_vps_node", "vps_", "relay_")
+
+
+def is_admin_panel_callback(data: str) -> bool:
+    return (data or "").startswith(_ADMIN_PANEL_PREFIXES)
+
+
+class OwnerOnlyAdminPanel(BaseMiddleware):
+    async def __call__(self, handler, event, data):
+        if isinstance(event, CallbackQuery) and is_admin_panel_callback(event.data):
+            uid = getattr(getattr(event, "from_user", None), "id", 0)
+            if uid != ADMIN_ID:
+                # fail-closed: walau answer() gagal (mis. jaringan), handler TIDAK dijalankan
+                try:
+                    await event.answer("⛔ Panel admin hanya untuk owner.", show_alert=True)
+                except Exception:
+                    pass
+                return
+        return await handler(event, data)
+
+
+dp.callback_query.middleware(OwnerOnlyAdminPanel())
+
 # ===== WAJIB JOIN (Force Join) — gerbang global di Private Chat =====
 # Dulu check_force_join hanya dipanggil di 2 handler (/start & back_home),
 # padahal ada 123 handler -> user yang belum join masih bisa pakai menu lain.
@@ -5132,7 +5159,7 @@ def main_menu_kb(user_id: int):
             InlineKeyboardButton(text="🗑️ Hapus Akun", callback_data="del_acc_menu")
         ]
     ]
-    if is_admin(user_id):
+    if is_owner(user_id):
         buttons.append([InlineKeyboardButton(text="⚙️ Panel Admin", callback_data="admin_home")])
     return InlineKeyboardMarkup(inline_keyboard=buttons)
 
