@@ -5988,6 +5988,22 @@ _ADM_GROUPS = {
         ("🔄 Reset Limit Semua User", "adm_reset_all_quotas"),
         ("🗑️ Hapus Semua Akun", "adm_del_all_menu"),
     ]),
+    "adm_grp_sec_lock": ("🔒 LOCK & LIMIT", "adm_cat_security", [
+        ("🔒 Pengaturan Lock", "adm_lock_cfg"),
+        ("⚙️ Durasi, Kuota & Limit Buat", "adm_limits_cfg"),
+    ]),
+    "adm_grp_sec_mon": ("📊 MONITOR & UNLOCK", "adm_cat_security", [
+        ("🔓 Unlock Limit IP", "adm_unlock_list"),
+        ("📊 Auto-Report Login Grup", "adm_login_rep_menu"),
+    ]),
+    "adm_grp_ui_theme": ("🎨 TAMPILAN", "adm_cat_ui", [
+        ("🎨 Ganti Tema Bot", "adm_theme_menu"),
+        ("🖼️ Set Welcome (Teks/Foto)", "adm_welcome_cfg"),
+    ]),
+    "adm_grp_ui_content": ("📝 KONTEN & BUG", "adm_cat_ui", [
+        ("🐞 Kelola Preset Bug", "adm_bugs_menu"),
+        ("📝 Banner HTML & Bug", "adm_banner_cfg"),
+    ]),
 }
 
 
@@ -6069,12 +6085,8 @@ async def cb_adm_cat_security(cb: CallbackQuery, state: FSMContext = None):
     )
     kb = [
         [
-            InlineKeyboardButton(text="🔒 Pengaturan Lock", callback_data="adm_lock_cfg"),
-            InlineKeyboardButton(text="⚙️ Durasi, Kuota & Limit Buat", callback_data="adm_limits_cfg")
-        ],
-        [
-            InlineKeyboardButton(text="🔓 Unlock Limit IP", callback_data="adm_unlock_list"),
-            InlineKeyboardButton(text="📊 Auto-Report Login Grup", callback_data="adm_login_rep_menu")
+            InlineKeyboardButton(text="🔒 Lock & Limit", callback_data="adm_grp_sec_lock"),
+            InlineKeyboardButton(text="📊 Monitor & Unlock", callback_data="adm_grp_sec_mon")
         ]
     ]
     kb += _adm_sub_back(cb)
@@ -6093,12 +6105,8 @@ async def cb_adm_cat_ui(cb: CallbackQuery, state: FSMContext = None):
     )
     kb = [
         [
-            InlineKeyboardButton(text="🎨 Ganti Tema Bot", callback_data="adm_theme_menu"),
-            InlineKeyboardButton(text="🖼️ Set Welcome (Teks/Foto)", callback_data="adm_welcome_cfg")
-        ],
-        [
-            InlineKeyboardButton(text="🐞 Kelola Preset Bug", callback_data="adm_bugs_menu"),
-            InlineKeyboardButton(text="📝 Banner HTML & Bug", callback_data="adm_banner_cfg")
+            InlineKeyboardButton(text="🎨 Tampilan", callback_data="adm_grp_ui_theme"),
+            InlineKeyboardButton(text="📝 Konten & Bug", callback_data="adm_grp_ui_content")
         ]
     ]
     kb += _adm_sub_back(cb)
