@@ -1137,39 +1137,6 @@ async def forward_stream(reader, writer, target_port, is_ohp=False):
         try: writer.close()
         except Exception: pass
 
-class DNSForwarderProtocol(asyncio.DatagramProtocol):
-    def connection_made(self, transport):
-        self.transport = transport
-        # simpan referensi task agar tak di-GC sebelum selesai (pitfall asyncio terdokumentasi)
-        self._tasks = set()
-
-    def datagram_received(self, data, addr):
-        task = asyncio.create_task(self.handle_dns(data, addr))
-        # buang dari set begitu selesai agar set tak tumbuh tanpa batas
-        self._tasks.add(task)
-        task.add_done_callback(self._tasks.discard)
-
-    async def handle_dns(self, data, client_addr):
-        loop = asyncio.get_running_loop()
-        try:
-            on_reply = loop.create_future()
-            class UpstreamProto(asyncio.DatagramProtocol):
-                def datagram_received(self, d, a):
-                    if not on_reply.done():
-                        on_reply.set_result(d)
-            t = None
-            try:
-                t, _ = await loop.create_datagram_endpoint(UpstreamProto, remote_addr=("1.1.1.1", 53))
-                t.sendto(data)
-                reply = await asyncio.wait_for(on_reply, timeout=3.0)
-                self.transport.sendto(reply, client_addr)
-            finally:
-                # tutup socket upstream di SEMUA jalur (termasuk timeout) agar tak bocor FD
-                if t is not None:
-                    t.close()
-        except Exception:
-            pass
-
 async def main():
     servers = []
     for port, ohp in ((9080, True), (9088, True), (1194, False), (1080, False),
@@ -1178,12 +1145,7 @@ async def main():
             servers.append(await asyncio.start_server(lambda r, w, o=ohp: forward_stream(r, w, 90, o), "0.0.0.0", port))
         except Exception:
             pass
-    loop = asyncio.get_running_loop()
-    for up in (5300,):
-        try:
-            await loop.create_datagram_endpoint(lambda: DNSForwarderProtocol(), local_addr=("0.0.0.0", up))
-        except Exception:
-            pass
+    # UDP 5300 milik slowdns.service (dnstt); forwarder stub di sini dulu menabrak port itu.
     await asyncio.Event().wait()
 
 if __name__ == "__main__":
@@ -6348,7 +6310,7 @@ async def cb_sd_regenservice(cb: CallbackQuery):
         unit = (
             "[Unit]\nDescription=SlowDNS dnstt Server\nAfter=network.target\n\n"
             "[Service]\n"
-            f"ExecStart=/usr/local/bin/slowdns-server -udp :5300 -privkey-file /etc/slowdns/server.key -domain ns-{dom} -upstream 127.0.0.1:10015\n"
+            f"ExecStart=/usr/local/bin/slowdns-server -udp :5300 -privkey-file /etc/slowdns/server.key -mtu 1232 ns-{dom} 127.0.0.1:10015\n"
             "Restart=on-failure\nRestartSec=3\n\n"
             "[Install]\nWantedBy=multi-user.target\n"
         )
@@ -11229,7 +11191,7 @@ After=network.target vpn-ws-bridge.service
 Wants=vpn-ws-bridge.service
 
 [Service]
-ExecStart=/usr/local/bin/dnstt-server -udp :5300 -privkey-file /etc/slowdns/server.key -mtu 1232 -domain ns-${DOMAIN} -upstream 127.0.0.1:10015
+ExecStart=/usr/local/bin/dnstt-server -udp :5300 -privkey-file /etc/slowdns/server.key -mtu 1232 ns-${DOMAIN} 127.0.0.1:10015
 Restart=on-failure
 RestartSec=3
 
@@ -12290,7 +12252,7 @@ After=network.target vpn-ws-bridge.service
 Wants=vpn-ws-bridge.service
 
 [Service]
-ExecStart=/usr/local/bin/dnstt-server -udp :5300 -privkey-file /etc/slowdns/server.key -mtu 1232 -domain ns-${DOMAIN} -upstream 127.0.0.1:10015
+ExecStart=/usr/local/bin/dnstt-server -udp :5300 -privkey-file /etc/slowdns/server.key -mtu 1232 ns-${DOMAIN} 127.0.0.1:10015
 Restart=on-failure
 RestartSec=3
 
