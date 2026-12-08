@@ -4315,7 +4315,7 @@ def init_db():
                 conn.execute("INSERT OR IGNORE INTO bug_presets (bug_host) VALUES (?)", (b,))
 
         defaults = {
-            "welcome_text": "", "welcome_photo": "", "login_report_enabled": "0", "login_report_interval_min": "60", "login_topic_id": "0", "login_report_mask": "0", "login_report_show_ip": "1", "prefix_enabled": "1", "account_prefix": "sunek", "bot_theme": "treebox", "auto_heal_enabled": "1", "notif_server_status": "1",
+            "welcome_text": "", "welcome_photo": "", "welcome_video": "", "login_report_enabled": "0", "login_report_interval_min": "60", "login_topic_id": "0", "login_report_mask": "0", "login_report_show_ip": "1", "prefix_enabled": "1", "account_prefix": "sunek", "bot_theme": "treebox", "auto_heal_enabled": "1", "notif_server_status": "1",
             "bot_status": "1", "lock_enabled": "1", "lock_duration_min": "5",
             "lock_strikes": "1", "lock_tiered": "1", "default_days": "7",
             "default_ip_limit": "0", "default_quota_gb": "50",
@@ -4467,6 +4467,7 @@ class FormState(StatesGroup):
     admin_manual_topic = State()
     admin_edit_welcome_text = State()
     admin_edit_welcome_photo = State()
+    admin_edit_welcome_video = State()
     user_input_bug = State()
     ext_input_link = State()
     ext_input_bug = State()
@@ -5011,6 +5012,36 @@ async def send_welcome_screen(msg_or_cb, user_id: int, is_callback: bool = False
     caption = format_welcome_caption(user_id)
     kb = main_menu_kb(user_id)
     photo_id = get_setting("welcome_photo", "").strip()
+    video_id = get_setting("welcome_video", "").strip()
+
+    if video_id:
+        # Video pendek diprioritaskan di atas foto (diatur dari panel admin).
+        if not is_callback:
+            try:
+                await msg_or_cb.answer_video(video=video_id, caption=caption, parse_mode="HTML", reply_markup=kb)
+                return
+            except Exception:
+                pass
+            await msg_or_cb.answer(caption, parse_mode="HTML", reply_markup=kb)
+        else:
+            cb = msg_or_cb
+            if getattr(cb.message, "video", None):
+                try:
+                    await cb.message.edit_caption(caption=caption, parse_mode="HTML", reply_markup=kb)
+                    return
+                except Exception:
+                    pass
+            try:
+                await cb.message.delete()
+            except Exception:
+                pass
+            try:
+                await cb.message.answer_video(video=video_id, caption=caption, parse_mode="HTML", reply_markup=kb)
+                return
+            except Exception:
+                pass
+            await cb.message.answer(caption, parse_mode="HTML", reply_markup=kb)
+        return
 
     if not is_callback:
         if photo_id:
@@ -7946,14 +7977,16 @@ async def cb_adm_welcome_cfg(cb: CallbackQuery, state: FSMContext):
     if not is_admin(cb.from_user.id):
         return
     await state.clear()
-    has_photo = "✅ Ada Foto/Banner" if get_setting("welcome_photo", "").strip() else "❌ Tanpa Foto (Hanya Teks)"
+    has_photo = "✅ Ada Foto/Banner" if get_setting("welcome_photo", "").strip() else "❌ Tanpa Foto"
+    has_video = "✅ Ada Video" if get_setting("welcome_video", "").strip() else "❌ Tanpa Video"
     has_text = "Custom Teks" if get_setting("welcome_text", "").strip() else "Default Panel"
     preview = format_welcome_caption(ADMIN_ID)
     txt = (
-        "<b>PENGATURAN WELCOME (TEKS & FOTO)</b>\n"
+        "<b>PENGATURAN WELCOME (TEKS, FOTO &amp; VIDEO)</b>\n"
         "━━━━━━━━━━━━━━━━━━━━━━\n"
         f"• <b>Mode Teks</b> : {has_text}\n"
         f"• <b>Foto/Banner</b> : {has_photo}\n"
+        f"• <b>Video Pendek</b> : {has_video} <i>(dipakai duluan kalau diisi)</i>\n"
         "━━━━━━━━━━━━━━━━━━━━━━\n"
         "<b>Preview Teks Welcome Saat Ini:</b>\n\n"
         f"{preview}\n"
@@ -7965,6 +7998,10 @@ async def cb_adm_welcome_cfg(cb: CallbackQuery, state: FSMContext):
         [
             InlineKeyboardButton(text="📝 Edit Teks Welcome", callback_data="wel_act:edit_text"),
             InlineKeyboardButton(text="🖼 Pasang / Ganti Foto", callback_data="wel_act:edit_photo")
+        ],
+        [
+            InlineKeyboardButton(text="🎬 Pasang / Ganti Video", callback_data="wel_act:edit_video"),
+            InlineKeyboardButton(text="🗑 Hapus Video", callback_data="wel_act:del_video")
         ],
         [
             InlineKeyboardButton(text="🗑 Hapus Foto", callback_data="wel_act:del_photo"),
@@ -7982,8 +8019,24 @@ async def cb_wel_act(cb: CallbackQuery, state: FSMContext):
     act = cb.data.split(":")[1]
     if act == "del_photo":
         set_setting("welcome_photo", "")
-        await cb.answer("✅ Foto Welcome dihapus (kembali ke mode teks).", show_alert=True)
+        await cb.answer("✅ Foto Welcome dihapus.", show_alert=True)
         await cb_adm_welcome_cfg(cb, state)
+    elif act == "del_video":
+        set_setting("welcome_video", "")
+        await cb.answer("✅ Video Welcome dihapus.", show_alert=True)
+        await cb_adm_welcome_cfg(cb, state)
+    elif act == "edit_video":
+        await state.set_state(FormState.admin_edit_welcome_video)
+        await safe_edit_Basic(
+            cb,
+            "🎬 <b>PASANG / GANTI VIDEO WELCOME</b>\n"
+            "────────────────────────────\n"
+            "Kirimkan <b>video pendek</b> (maks 5 menit, maks 20 MB sesuai batas Bot API).\n"
+            "• Boleh sebagai video biasa atau sebagai dokumen berisi video.\n"
+            "• Caption opsional: kalau diisi, teks Welcome ikut diperbarui.\n"
+            "• Video dipakai lebih dulu daripada foto saat welcome ditampilkan.",
+            reply_markup=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="⬅️ Batal", callback_data="adm_welcome_cfg")]])
+        )
     elif act == "reset_text":
         set_setting("welcome_text", "")
         await cb.answer("✅ Teks Welcome dikembalikan ke format Default.", show_alert=True)
@@ -8031,11 +8084,34 @@ async def msg_admin_welcome_photo(msg: Message, state: FSMContext):
         return
     file_id = msg.photo[-1].file_id
     set_setting("welcome_photo", file_id)
+    set_setting("welcome_video", "")  # satu media aktif: foto menggantikan video
     if msg.caption:
         cap_html = msg.html_text if hasattr(msg, "html_text") and msg.html_text else msg.caption
         set_setting("welcome_text", cap_html)
     await state.clear()
     await msg.answer("✅ <b>Foto/Banner Welcome berhasil dipasang!</b> Ketik /start untuk melihat hasilnya.", parse_mode="HTML", reply_markup=admin_menu_kb())
+
+@router.message(FormState.admin_edit_welcome_video)
+async def msg_admin_welcome_video(msg: Message, state: FSMContext):
+    if not is_admin(msg.from_user.id):
+        return
+    vid = msg.video
+    if vid is None and msg.document and (msg.document.mime_type or "").startswith("video/"):
+        vid = msg.document
+    if vid is None:
+        await msg.answer("⚠️ Kirim berupa <b>video</b> (atau dokumen berisi video), bukan teks/foto. Klik Batal untuk keluar.", parse_mode="HTML")
+        return
+    dur = int(getattr(vid, "duration", 0) or 0)
+    if dur > 300:
+        await msg.answer(f"⚠️ Video {dur // 60} menit terlalu panjang. Maks 5 menit (300 detik).", parse_mode="HTML")
+        return
+    set_setting("welcome_video", vid.file_id)
+    set_setting("welcome_photo", "")  # satu media aktif: video menggantikan foto
+    if msg.caption:
+        cap_html = msg.html_text if hasattr(msg, "html_text") and msg.html_text else msg.caption
+        set_setting("welcome_text", cap_html)
+    await state.clear()
+    await msg.answer("✅ <b>Video Welcome berhasil dipasang!</b> Ketik /start untuk melihat hasilnya.", parse_mode="HTML", reply_markup=admin_menu_kb())
 
 # ==============================================================================
 # FITUR BARU 2: INJECT BUG & MULTI-CLIENT DI MENU AKUN SAYA
