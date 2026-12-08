@@ -4457,7 +4457,7 @@ class FormState(StatesGroup):
     create_username = State()
     create_password = State()
     create_days = State()
-    create_limits = State()
+    create_ip_limit = State()
     admin_set_value = State()
     admin_edit_banner = State()
     admin_add_vps = State()
@@ -5851,13 +5851,11 @@ async def msg_create_days(msg: Message, state: FSMContext):
         return
     if is_admin(msg.from_user.id):
         await state.update_data(dur_min=dur_min)
-        await state.set_state(FormState.create_limits)
+        await state.set_state(FormState.create_ip_limit)
         await msg.answer(
-            "<b>\U0001f9ee Atur batas akun (admin/owner)</b>\n"
-            "Format: <code>limit_ip/kuota_gb/speed_mbps</code>\n"
-            "\u2022 Contoh: <code>2/50/0</code> = 2 IP, kuota 50 GB, tanpa speed limit\n"
-            "\u2022 Boleh sebagian: <code>3</code> = limit IP 3, sisanya default\n"
-            "\u2022 <code>0</code> = unlimited \u2022 <code>-</code> atau kirim <code>default</code> = pakai default",
+            "<b>\U0001f9ee Limit IP akun (admin/owner)</b>\n"
+            "Kirim angka, mis. <code>2</code>.\n"
+            "\u2022 <code>0</code> = unlimited \u2022 <code>-</code> / <code>default</code> = pakai default",
             parse_mode="HTML"
         )
         return
@@ -5867,17 +5865,17 @@ async def msg_create_days(msg: Message, state: FSMContext):
         uname, secret, edit_mode=data.get("edit_mode", False), custom_dur_min=dur_min)
 
 
-@router.message(FormState.create_limits)
-async def msg_create_limits(msg: Message, state: FSMContext):
+@router.message(FormState.create_ip_limit)
+async def msg_create_ip_limit(msg: Message, state: FSMContext):
     if msg.chat.id < 0:
         return
     if not is_admin(msg.from_user.id):
         await state.clear()
         return
     try:
-        ip_lim, quota_gb, speed_mbps = parse_limit_triplet(msg.text or "")
+        ip_lim = parse_ip_limit(msg.text or "")
     except ValueError as e:
-        await msg.answer(f"\u26a0\ufe0f Format salah ({html.escape(str(e))}). Contoh: <code>2/50/0</code> atau <code>default</code>:", parse_mode="HTML")
+        await msg.answer(f"\u26a0\ufe0f Format salah ({html.escape(str(e))}). Kirim angka, mis. <code>2</code>, <code>0</code> (unlimited), atau <code>default</code>:", parse_mode="HTML")
         return
     data = await state.get_data()
     uname = data.get("username") or ""
@@ -5897,45 +5895,29 @@ async def msg_create_limits(msg: Message, state: FSMContext):
     await finalize_account_creation(
         msg, msg.from_user, srv, data.get("proto", "ssh"), uname, secret,
         edit_mode=data.get("edit_mode", False), custom_dur_min=dur_min,
-        custom_ip_limit=ip_lim, custom_quota_gb=quota_gb, custom_speed_mbps=speed_mbps)
+        custom_ip_limit=ip_lim)
 
 
-def parse_limit_triplet(raw: str):
-    """'ip/kuota/speed' -> (ip, kuota, speed); '-'/kosong = None (pakai default).
-
-    Contoh valid: '2/50/0', '3', '2/50', '-/100/-', '' (semua default).
-    """
-    txt = (raw or "").strip().replace(" ", "/").replace(";", "/").replace(",", "/")
-    if not txt:
-        return (None, None, None)
-    parts = [p for p in txt.split("/") if p != ""]
-    if len(parts) > 3:
-        raise ValueError("terlalu banyak nilai")
-    vals = []
-    for p in parts:
-        if p in ("-", "d", "default"):
-            vals.append(None)
-            continue
-        if not re.fullmatch(r"\d{1,4}", p):
-            raise ValueError(f"'{p}' bukan angka")
-        vals.append(int(p))
-    while len(vals) < 3:
-        vals.append(None)
-    return tuple(vals)
+def parse_ip_limit(raw: str):
+    """Angka limit IP. '-'/kosong/'default' -> None (pakai default). 0 = unlimited."""
+    txt = (raw or "").strip()
+    if not txt or txt in ("-", "d", "default"):
+        return None
+    if not re.fullmatch(r"\d{1,3}", txt):
+        raise ValueError("harus angka 0-999")
+    return int(txt)
 
 
-async def finalize_account_creation(msg_obj: Message, tg_user, srv, proto: str, uname: str, secret: str, edit_mode: bool = False, custom_dur_min: int | None = None, custom_ip_limit: int | None = None, custom_quota_gb: int | None = None, custom_speed_mbps: int | None = None):
+async def finalize_account_creation(msg_obj: Message, tg_user, srv, proto: str, uname: str, secret: str, edit_mode: bool = False, custom_dur_min: int | None = None, custom_ip_limit: int | None = None):
     try:
         user_id = tg_user.id
         now = int(time.time())
         ip_limit = custom_ip_limit if custom_ip_limit is not None else get_int_setting("default_ip_limit", 2, 0)
         # Fitur trial sudah dihapus; semua akun memakai limit IP reguler.
-        quota_gb = custom_quota_gb if custom_quota_gb is not None else get_int_setting("default_quota_gb", 50, 0)
+        quota_gb = get_int_setting("default_quota_gb", 50, 0)
         # Akun baru mewarisi speed VPS tujuan; fallback ke default global
         srv_spd = srv["speed_mbps"] if ("speed_mbps" in srv.keys() and srv["speed_mbps"]) else 0
         speed_mbps = int(srv_spd) if int(srv_spd) > 0 else get_int_setting("default_speed_mbps", 0, 0)
-        if custom_speed_mbps is not None:
-            speed_mbps = custom_speed_mbps
 
         # Durasi akun (menit). Prioritas: input admin > default_dur_min (menit) > default_days (hari).
         dur_min_total = None
