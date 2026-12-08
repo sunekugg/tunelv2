@@ -9284,8 +9284,6 @@ async def msg_admin_change_domain_input(msg: Message, state: FSMContext):
     )
 
 # --- FITUR GANTI TEMA TAMPILAN BOT ---
-@router.callback_query(F.data == "adm_theme_menu")
-
 # === MULTI-ADMIN + AUDIT LOG ===
 @router.callback_query(F.data == "adm_admin_list")
 async def cb_adm_admin_list(cb: CallbackQuery):
@@ -9438,6 +9436,7 @@ async def cb_show_audit_filter(cb: CallbackQuery):
 
 # ============================================================
 
+@router.callback_query(F.data == "adm_theme_menu")
 async def cb_adm_theme_menu(cb: CallbackQuery):
     if not is_admin(cb.from_user.id):
         return
