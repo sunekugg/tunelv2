@@ -3314,6 +3314,8 @@ def run_auto_heal_check(servers_rows) -> list:
         ("nginx", "Nginx Stream/Web"),
     ]
     for unit, label in local_services:
+        if run_cmd(f"systemctl cat {unit}.service >/dev/null 2>&1").returncode != 0:
+            continue  # unit tidak terpasang di host ini (bukan kerusakan)
         st = run_cmd(f"systemctl is-active {unit}").stdout.strip()
         if st != "active":
             run_cmd(f"systemctl restart {unit}")
@@ -3330,6 +3332,7 @@ def run_auto_heal_check(servers_rows) -> list:
             heal_cmd = (
                 "healed=''; "
                 "for u in xray dropbear vpn-ws-bridge nginx; do "
+                "  systemctl cat $u.service >/dev/null 2>&1 || continue; "
                 "  if ! systemctl is-active --quiet $u 2>/dev/null; then "
                 "    systemctl restart $u 2>/dev/null || true; "
                 "    sleep 1; "
