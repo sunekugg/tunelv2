@@ -11361,20 +11361,18 @@ def build_exact_multilogin_msg(srv_ip: str, srv_host: str, srv_isp: str, proto: 
             clean_ip = raw_ip.split(":")[0]
         else:
             clean_ip = raw_ip
-        clean_ip_esc = h(clean_ip)
-        ip_lines.append(f'{t_str} <a href="http://{clean_ip_esc}">{clean_ip_esc}</a>')
+        ip_lines.append(f"{t_str} {h(clean_ip)}")
 
     ip_block_str = "\n".join(ip_lines)
 
     return (
-        f"<code>IP     : {h(srv_ip)}\n"
-        f"DOMAIN : {h(srv_host)}\n"
+        f"<code>DOMAIN : {h(srv_host)}\n"
         f"ISP    : {h(srv_isp)}</code>\n"
-        f"<blockquote><b>Multi Login {h(proto_lbl)}</b></blockquote>\n"
+        f"Multi Login {h(proto_lbl)}\n"
         f"✓ {h(uname)}\n"
         f"{ip_block_str}\n"
-        f"<blockquote>Lock - {h(lock_hms)}\n"
-        f"Open - {h(open_hms)}</blockquote>"
+        f"Lock - {h(lock_hms)}\n"
+        f"Open - {h(open_hms)}"
     )
 
 async def unlock_and_expiry_worker():
