@@ -11372,6 +11372,7 @@ def build_exact_multilogin_msg(srv_ip: str, srv_host: str, srv_isp: str, proto: 
     ip_block_str = "\n".join(ip_lines)
 
     return (
+        f"<blockquote>"
         f"<code>DOMAIN : {h(srv_host)}\n"
         f"ISP    : {h(srv_isp)}</code>\n"
         f"Multi Login {h(proto_lbl)}\n"
@@ -11379,6 +11380,7 @@ def build_exact_multilogin_msg(srv_ip: str, srv_host: str, srv_isp: str, proto: 
         f"{ip_block_str}\n"
         f"Lock - {h(lock_hms)}\n"
         f"Open - {h(open_hms)}"
+        f"</blockquote>"
     )
 
 async def unlock_and_expiry_worker():
@@ -11427,11 +11429,13 @@ async def unlock_and_expiry_worker():
                             _lbl = f"{_proto.upper()} Account Expired"
                         _lines = "\n".join(f"{html.escape(_r['username'])} | {_exp_str}" for _r in _rows)
                         _grp_txt = (
+                            f"<blockquote>"
                             f"<code>DOMAIN : {html.escape(_host)}\n"
                             f"ISP    : {html.escape(_isp)}</code>\n"
                             f"{_lbl}\n"
                             f"{_lines}\n"
                             f"Total : {len(_rows)}"
+                            f"</blockquote>"
                         )
                         _grp_id = get_setting("group_chat_id", "").strip()
                         if _grp_id:
@@ -11444,11 +11448,13 @@ async def unlock_and_expiry_worker():
                             try:
                                 await bot.send_message(
                                     _r["user_id"],
+                                    f"<blockquote>"
                                     f"<code>DOMAIN : {html.escape(_host)}\n"
                                     f"ISP    : {html.escape(_isp)}</code>\n"
                                     f"{_lbl}\n"
                                     f"{html.escape(_r['username'])} | {_exp_str}\n"
-                                    f"Total : 1",
+                                    f"Total : 1"
+                                    f"</blockquote>",
                                     parse_mode="HTML"
                                 )
                             except Exception:
