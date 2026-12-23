@@ -4491,6 +4491,8 @@ class FormState(StatesGroup):
     admin_wj_step2_link = State()
     admin_set_prefix = State()
     admin_login_rep_interval = State()
+    admin_new_token = State()
+    admin_new_owner = State()
 
 bot = Bot(token=BOT_TOKEN)
 dp = Dispatcher()
@@ -6230,10 +6232,163 @@ async def cb_adm_cat_tools(cb: CallbackQuery, state: FSMContext = None):
         ],
         [
             InlineKeyboardButton(text="📋 Log Aktivitas", callback_data="adm_logs")
+        ],
+        [
+            InlineKeyboardButton(text="🤖 Ganti Bot (Token & Owner ID)", callback_data="adm_bot_switch")
         ]
     ]
     kb += _adm_sub_back(cb)
     await safe_edit_Basic(cb, txt, parse_mode="HTML", reply_markup=InlineKeyboardMarkup(inline_keyboard=kb))
+
+
+# --- GANTI BOT: token + owner id, restart otomatis + rollback ---
+BOT_CFG_PATH = "/etc/vpn-bot/config.env"
+
+def _cfg_get(key):
+    try:
+        for ln in open(BOT_CFG_PATH, encoding="utf-8"):
+            if ln.strip().startswith(key + "="):
+                return ln.split("=", 1)[1].strip().strip('"')
+    except Exception:
+        pass
+    return ""
+
+def _cfg_set(updates: dict):
+    lines = open(BOT_CFG_PATH, encoding="utf-8").read().splitlines()
+    done, out = set(), []
+    for ln in lines:
+        k = ln.split("=", 1)[0].strip()
+        if k in updates:
+            out.append(f'{k}="{updates[k]}"'); done.add(k)
+        else:
+            out.append(ln)
+    for k, v in updates.items():
+        if k not in done:
+            out.append(f'{k}="{v}"')
+    open(BOT_CFG_PATH, "w", encoding="utf-8").write("\n".join(out) + "\n")
+
+def _tg_getme(token):
+    try:
+        with urllib.request.urlopen(f"https://api.telegram.org/bot{token}/getMe", timeout=20) as r:
+            d = json.loads(r.read().decode())
+        return (True, d["result"]) if d.get("ok") else (False, d.get("description", "token ditolak"))
+    except Exception as e:
+        return False, str(e)
+
+def _tg_delete_webhook(token):
+    """Lepas webhook + antrean update bot lama supaya instance lama benar-benar berhenti."""
+    try:
+        urllib.request.urlopen(
+            f"https://api.telegram.org/bot{token}/deleteWebhook?drop_pending_updates=true", timeout=20
+        ).read()
+    except Exception:
+        pass
+
+@router.callback_query(F.data == "adm_bot_switch")
+async def cb_adm_bot_switch(cb: CallbackQuery, state: FSMContext):
+    if not is_owner(cb.from_user.id):
+        await cb.answer("Hanya owner.", show_alert=True); return
+    await state.clear()
+    await state.set_state(FormState.admin_new_token)
+    tok = _cfg_get("BOT_TOKEN")
+    mask = f"{tok[:10]}…{tok[-4:]}" if len(tok) > 16 else "(tidak terbaca)"
+    txt = (
+        "<b>🤖 GANTI BOT</b>\n━━━━━━━━━━━━━━━━━━━━━━\n"
+        f"• Token aktif : <code>{html.escape(mask)}</code>\n"
+        f"• Owner ID    : <code>{ADMIN_ID}</code>\n"
+        "━━━━━━━━━━━━━━━━━━━━━━\n"
+        "<b>Langkah 1/2</b> — kirim <b>token bot baru</b> dari @BotFather.\n"
+        "<i>Token divalidasi ke Telegram dulu; kalau salah, bot lama tetap jalan dan tidak ada yang diubah.</i>\n"
+        "Pesan berisi token otomatis dihapus setelah dibaca."
+    )
+    await safe_edit_Basic(cb, txt, parse_mode="HTML",
+        reply_markup=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="⬅️ Batal", callback_data="adm_cat_tools")]]))
+
+@router.message(FormState.admin_new_token)
+async def msg_admin_new_token(msg: Message, state: FSMContext):
+    if not is_owner(msg.from_user.id):
+        return
+    tok = (msg.text or "").strip()
+    if not re.match(r"^\d{6,}:[A-Za-z0-9_-]{30,}$", tok):
+        await msg.answer("⚠️ Format token tidak valid. Kirim ulang token dari @BotFather (contoh: <code>123456789:AA...</code>).", parse_mode="HTML")
+        return
+    ok, info = await asyncio.to_thread(_tg_getme, tok)
+    if not ok:
+        await msg.answer(f"❌ Token ditolak Telegram: <code>{html.escape(str(info))}</code>\n\nBot lama tetap aktif. Kirim ulang token yang benar.", parse_mode="HTML")
+        return
+    try:
+        await msg.delete()  # jangan tinggalkan token di riwayat chat
+    except Exception:
+        pass
+    uname = info.get("username", "")
+    await state.update_data(new_token=tok, new_uname=uname)
+    await state.set_state(FormState.admin_new_owner)
+    await msg.answer(
+        f"✅ Token valid: <b>@{html.escape(uname)}</b> — {html.escape(info.get('first_name', ''))}\n\n"
+        "<b>Langkah 2/2</b> — kirim <b>Owner/Admin ID</b> (angka) untuk bot baru.\n"
+        f"Sekarang: <code>{ADMIN_ID}</code>\n"
+        "<i>Setelah dikonfirmasi: config ditulis, bot lama dihentikan (webhook dilepas), bot baru jalan, lalu diverifikasi 3x. Gagal verifikasi = rollback otomatis ke bot lama.</i>",
+        parse_mode="HTML",
+        reply_markup=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="⬅️ Batal", callback_data="adm_cat_tools")]]))
+
+@router.message(FormState.admin_new_owner)
+async def msg_admin_new_owner(msg: Message, state: FSMContext):
+    if not is_owner(msg.from_user.id):
+        return
+    txt = (msg.text or "").strip().lstrip("@")
+    if not txt.isdigit() or len(txt) < 5:
+        await msg.answer("⚠️ Owner ID harus angka (contoh: <code>8067736706</code>). Kirim ulang.", parse_mode="HTML")
+        return
+    data = await state.get_data()
+    await state.clear()
+    new_token, new_admin = data.get("new_token"), int(txt)
+    if not new_token:
+        await msg.answer("⚠️ Sesi habis. Ulangi: Panel Admin → ⚙️ Alat & Lainnya → 🤖 Ganti Bot.", reply_markup=admin_menu_kb())
+        return
+    old_admin, old_token = ADMIN_ID, BOT_TOKEN
+    import shutil
+    shutil.copy2(BOT_CFG_PATH, BOT_CFG_PATH + ".bak-botswitch")
+    _cfg_set({"BOT_TOKEN": new_token, "ADMIN_ID": new_admin})
+    if old_admin != new_admin:  # akses admin lama dicabut, bukan cuma diganti owner
+        try:
+            with db_conn() as conn:
+                conn.execute("DELETE FROM admins WHERE user_id=?", (old_admin,))
+                conn.commit()
+        except Exception:
+            pass
+    log_activity("BOT_SWITCH", f"Bot diganti ke @{data.get('new_uname','')} | owner {old_admin} -> {new_admin}", msg.from_user.id)
+    await asyncio.to_thread(_tg_delete_webhook, old_token)
+
+    wd = """sleep 3
+systemctl restart vpn-telegram-bot
+for i in 1 2 3; do
+  sleep 6
+  T=$(grep -oP '(?<=BOT_TOKEN=).*' /etc/vpn-bot/config.env | tr -d '" ')
+  curl -sf "https://api.telegram.org/bot$T/getMe" | grep -q '"ok":true' && exit 0
+done
+cp /etc/vpn-bot/config.env.bak-botswitch /etc/vpn-bot/config.env
+systemctl restart vpn-telegram-bot
+sleep 8
+OT=$(grep -oP '(?<=BOT_TOKEN=).*' /etc/vpn-bot/config.env | tr -d '" ')
+curl -s -o /dev/null --data-urlencode "chat_id=__OLDADMIN__" --data-urlencode "text=⚠️ Ganti bot GAGAL diverifikasi. Konfigurasi lama sudah dipulihkan otomatis — bot tetap memakai token lama." "https://api.telegram.org/bot$OT/sendMessage"
+""".replace("__OLDADMIN__", str(old_admin))
+    try:
+        # systemd-run = proses watchdog keluar dari cgroup service bot, jadi selamat saat bot di-restart
+        subprocess.Popen(["systemd-run", "--collect", "--unit=bot-switch-wd", "/bin/bash", "-c", wd],
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+        note = "⏳ Restart + verifikasi berjalan (±20 detik)."
+    except Exception as e:
+        note = f"⚠️ Watchdog gagal dijalankan ({html.escape(str(e))}). Restart manual: <code>systemctl restart vpn-telegram-bot</code>"
+    await msg.answer(
+        "✅ <b>PERPINDAHAN BOT DIJADWALKAN</b>\n━━━━━━━━━━━━━━━━━━━━━━\n"
+        f"• Bot baru : <b>@{html.escape(data.get('new_uname',''))}</b>\n"
+        f"• Owner ID : <code>{new_admin}</code>\n"
+        f"• Bot lama : <code>{old_admin}</code> — dihentikan, webhook dilepas, akses admin dicabut\n"
+        f"• Backup config: <code>{BOT_CFG_PATH}.bak-botswitch</code>\n"
+        "━━━━━━━━━━━━━━━━━━━━━━\n"
+        f"{note}\n"
+        "Panel ini akan berhenti (proses di-restart dengan token baru). Buka bot baru dan tekan /start.",
+        parse_mode="HTML")
 
 
 @router.callback_query(F.data == "admin_home")
