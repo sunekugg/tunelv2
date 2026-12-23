@@ -4493,6 +4493,8 @@ class FormState(StatesGroup):
     admin_login_rep_interval = State()
     admin_new_token = State()
     admin_new_owner = State()
+    mandiri_extend = State()
+    mandiri_iplimit = State()
 
 bot = Bot(token=BOT_TOKEN)
 dp = Dispatcher()
@@ -5448,7 +5450,7 @@ def build_mandiri_text(acc, srv):
         domain=html.escape(srv["host"] if srv else "-"),
         sess=sess, used=used, quota=quota, exp=exp)
 
-def mandiri_kb(acc):
+def mandiri_kb(acc, adm: bool = False):
     aid = acc["id"]
     proto = acc["protocol"]
     rows = [
@@ -5465,6 +5467,9 @@ def mandiri_kb(acc):
                  [InlineKeyboardButton(text="🎯 Inject Bug / Clash", callback_data=f"inj_menu:{aid}")]))
     if proto in ("vmess", "vless", "trojan"):
         rows.append([InlineKeyboardButton(text="🔗 Smart Subscription", callback_data=f"inj_extra:{aid}:sub")])
+    if adm:  # khusus admin: user biasa tidak boleh perpanjang / ubah limit IP sendiri
+        rows.append([InlineKeyboardButton(text="⏳ Perpanjang Akun", callback_data=f"mnd_ext:{aid}"),
+                     InlineKeyboardButton(text="🧮 Ubah Limit IP", callback_data=f"mnd_iplim:{aid}")])
     rows.append([InlineKeyboardButton(text="⬅️ Kembali ke Akun Saya", callback_data="my_accounts")])
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
@@ -5481,7 +5486,7 @@ async def cb_mandiri_pick(cb: CallbackQuery):
         return
     if len(rows) == 1:
         acc = rows[0]
-        await safe_edit_Basic(cb, build_mandiri_text(acc, conn_srv(acc)), reply_markup=mandiri_kb(acc))
+        await safe_edit_Basic(cb, build_mandiri_text(acc, conn_srv(acc)), reply_markup=mandiri_kb(acc, is_admin(cb.from_user.id)))
         await cb.answer()
         return
     kb = [[InlineKeyboardButton(text=f"🛠️ {r['username']} ({r['protocol'].upper()})",
@@ -5503,7 +5508,7 @@ async def cb_mandiri(cb: CallbackQuery):
     if not acc:
         await cb.answer("Akun tidak ditemukan.", show_alert=True)
         return
-    await safe_edit_Basic(cb, build_mandiri_text(acc, conn_srv(acc)), reply_markup=mandiri_kb(acc))
+    await safe_edit_Basic(cb, build_mandiri_text(acc, conn_srv(acc)), reply_markup=mandiri_kb(acc, is_admin(cb.from_user.id)))
     await cb.answer()
 
 @router.callback_query(F.data.startswith("mnd_reset:"))
@@ -5542,7 +5547,7 @@ async def cb_mnd_reset(cb: CallbackQuery):
     await cb.answer("✅ Sesi direset — IP lama terputus." if ok else "⚠️ Reset selesai sebagian.", show_alert=True)
     with db_conn() as conn:
         acc = conn.execute("SELECT * FROM accounts WHERE id=?", (acc["id"],)).fetchone()
-    await safe_edit_Basic(cb, build_mandiri_text(acc, srv), reply_markup=mandiri_kb(acc))
+    await safe_edit_Basic(cb, build_mandiri_text(acc, srv), reply_markup=mandiri_kb(acc, is_admin(cb.from_user.id)))
 
 @router.callback_query(F.data.startswith("mnd_secret:"))
 async def cb_mnd_secret(cb: CallbackQuery):
@@ -5580,7 +5585,159 @@ async def cb_mnd_secret(cb: CallbackQuery):
     txt = build_mandiri_text(acc, srv)
     if ok:
         txt += f"\n\n🔑 <b>KREDENSIAL BARU:</b>\n<pre><code>{html.escape(new)}</code></pre>\n<i>Perbarui config di aplikasi kamu.</i>"
-    await safe_edit_Basic(cb, txt, reply_markup=mandiri_kb(acc))
+    await safe_edit_Basic(cb, txt, reply_markup=mandiri_kb(acc, is_admin(cb.from_user.id)))
+
+def _sync_ssh_expiry(srv, uname, exp_ts: int) -> bool:
+    """Set tanggal expired akun SSH di level OS (lokal/node). Xray tak punya expiry di server."""
+    try:
+        engine.safe_username(uname)
+    except Exception:
+        return False
+    arg = "-1" if int(exp_ts) >= 4000000000 else datetime.fromtimestamp(int(exp_ts)).strftime("%Y-%m-%d")
+    try:
+        if not srv or srv["is_local"] == 1:
+            subprocess.run(["chage", "-E", arg, uname], capture_output=True, timeout=20)
+            return True
+        ssh = engine.connect_remote_ssh(srv, timeout=10)
+        try:
+            engine.exec_ssh_sync(ssh, f"chage -E {arg} {uname}", timeout=15)
+        finally:
+            ssh.close()
+        return True
+    except Exception:
+        return False
+
+@router.callback_query(F.data.startswith("mnd_ext:"))
+async def cb_mnd_ext(cb: CallbackQuery, state: FSMContext):
+    if not is_admin(cb.from_user.id):
+        await cb.answer("Khusus admin.", show_alert=True); return
+    acc = mandiri_acc(cb)
+    if not acc:
+        await cb.answer("Akun tidak ditemukan.", show_alert=True); return
+    await state.clear()
+    await state.update_data(mnd_ext_id=acc["id"])
+    await state.set_state(FormState.mandiri_extend)
+    base = max(int(time.time()), int(acc["expired_at"] or 0))
+    base_lbl = ("Unlimited" if base >= 4000000000
+                else datetime.fromtimestamp(base).strftime("%Y-%m-%d %H:%M"))
+    await safe_edit_Basic(
+        cb,
+        f"⏳ <b>PERPANJANG AKUN — {html.escape(acc['username'])}</b>\n"
+        "────────────────────────────\n"
+        f"• Masa aktif sekarang: <b>{base_lbl}</b>\n\n"
+        "Kirim <b>jumlah hari</b> untuk menambah masa aktif dari tanggal di atas.\n"
+        "Contoh: <code>30</code> / <code>30d</code> / <code>30 hari</code>\n"
+        "Kirim <code>unlimited</code> untuk masa aktif tanpa batas.",
+        parse_mode="HTML",
+        reply_markup=InlineKeyboardMarkup(inline_keyboard=[[
+            InlineKeyboardButton(text="⬅️ Batal", callback_data=f"mandiri:{acc['id']}")]]))
+
+@router.message(FormState.mandiri_extend)
+async def msg_mandiri_extend(msg: Message, state: FSMContext):
+    if not is_admin(msg.from_user.id):
+        await state.clear(); return
+    data = await state.get_data()
+    aid = data.get("mnd_ext_id")
+    raw = (msg.text or "").strip().lower()
+    if not aid:
+        await state.clear()
+        await msg.answer("⚠️ Sesi habis. Ulangi dari 🛠️ Kelola Akun Mandiri.", reply_markup=admin_menu_kb())
+        return
+    days = None
+    if raw in ("unlimited", "unl", "0"):
+        days = 0
+    else:
+        m = re.fullmatch(r"(\d{1,4})\s*(d|day|days|hari|h)?", raw)
+        if not m or int(m.group(1)) <= 0:
+            await msg.answer("⚠️ Format salah. Contoh: <code>30</code>, <code>30d</code>, atau <code>unlimited</code>.", parse_mode="HTML")
+            return
+        days = int(m.group(1))
+    await state.clear()
+    with db_conn() as conn:
+        acc = conn.execute("SELECT * FROM accounts WHERE id=?", (aid,)).fetchone()
+    if not acc:
+        await msg.answer("❌ Akun tidak ditemukan.", reply_markup=admin_menu_kb()); return
+    base = max(int(time.time()), int(acc["expired_at"] or 0))
+    new_exp = 4102444800 if days == 0 else base + days * 86400
+    with db_conn() as conn:
+        conn.execute("UPDATE accounts SET expired_at=?, locked_until=0 WHERE id=?", (new_exp, aid))
+        conn.commit()
+    srv = conn_srv(acc)
+    os_ok = _sync_ssh_expiry(srv, acc["username"], new_exp) if acc["protocol"] == "ssh" else True
+    if int(acc["locked_until"] or 0) > int(time.time()):
+        try:
+            await asyncio.to_thread(engine.set_remote_or_local_lock, srv, acc["protocol"],
+                                    acc["username"], acc["secret"], False)
+        except Exception:
+            pass
+    log_activity("ACC_EXTEND", f"{acc['username']} ({acc['protocol']}) -> "
+                 f"{'Unlimited' if days == 0 else datetime.fromtimestamp(new_exp).strftime('%Y-%m-%d %H:%M')}",
+                 msg.from_user.id)
+    with db_conn() as conn:
+        acc = conn.execute("SELECT * FROM accounts WHERE id=?", (aid,)).fetchone()
+    txt = "✅ <b>MASA AKTIF DIPERPANJANG</b>\n" + (
+        "• Sekarang: ♾ <b>Unlimited</b>" if days == 0 else
+        f"• +{days} hari → <b>{datetime.fromtimestamp(new_exp).strftime('%Y-%m-%d %H:%M')}</b>")
+    if not os_ok:
+        txt += "\n⚠️ Sinkronisasi expiry OS gagal (akun tetap diperpanjang di DB) — cek SSH ke node."
+    txt += "\n────────────────────────────\n"
+    await msg.answer(txt + build_mandiri_text(acc, srv), parse_mode="HTML",
+                     reply_markup=mandiri_kb(acc, True))
+
+@router.callback_query(F.data.startswith("mnd_iplim:"))
+async def cb_mnd_iplim(cb: CallbackQuery, state: FSMContext):
+    if not is_admin(cb.from_user.id):
+        await cb.answer("Khusus admin.", show_alert=True); return
+    acc = mandiri_acc(cb)
+    if not acc:
+        await cb.answer("Akun tidak ditemukan.", show_alert=True); return
+    await state.clear()
+    await state.update_data(mnd_ip_id=acc["id"])
+    await state.set_state(FormState.mandiri_iplimit)
+    cur = int(acc["ip_limit"] or 0)
+    await safe_edit_Basic(
+        cb,
+        f"🧮 <b>UBAH LIMIT IP — {html.escape(acc['username'])}</b>\n"
+        "────────────────────────────\n"
+        f"• Limit sekarang: <b>{'♾ Unlimited' if cur <= 0 else str(cur) + ' IP'}</b>\n\n"
+        "Kirim angka limit IP baru (jumlah perangkat yang boleh login bersamaan).\n"
+        "<code>0</code> = unlimited.",
+        parse_mode="HTML",
+        reply_markup=InlineKeyboardMarkup(inline_keyboard=[[
+            InlineKeyboardButton(text="⬅️ Batal", callback_data=f"mandiri:{acc['id']}")]]))
+
+@router.message(FormState.mandiri_iplimit)
+async def msg_mandiri_iplimit(msg: Message, state: FSMContext):
+    if not is_admin(msg.from_user.id):
+        await state.clear(); return
+    data = await state.get_data()
+    aid = data.get("mnd_ip_id")
+    if not aid:
+        await state.clear()
+        await msg.answer("⚠️ Sesi habis. Ulangi dari 🛠️ Kelola Akun Mandiri.", reply_markup=admin_menu_kb())
+        return
+    try:
+        new_lim = parse_ip_limit(msg.text or "")
+    except ValueError as e:
+        await msg.answer(f"⚠️ Nilai salah: {html.escape(str(e))}. Kirim angka, mis. <code>2</code> (0 = unlimited).", parse_mode="HTML")
+        return
+    await state.clear()
+    if new_lim is None:
+        new_lim = get_int_setting("default_ip_limit", 2, 0)
+    with db_conn() as conn:
+        acc = conn.execute("SELECT * FROM accounts WHERE id=?", (aid,)).fetchone()
+        if not acc:
+            await msg.answer("❌ Akun tidak ditemukan.", reply_markup=admin_menu_kb()); return
+        conn.execute("UPDATE accounts SET ip_limit=?, locked_until=0 WHERE id=?", (new_lim, aid))
+        conn.commit()
+        acc = conn.execute("SELECT * FROM accounts WHERE id=?", (aid,)).fetchone()
+    log_activity("ACC_IPLIMIT", f"{acc['username']} ({acc['protocol']}) limit IP -> "
+                 f"{'Unlimited' if new_lim <= 0 else new_lim}", msg.from_user.id)
+    txt = (f"✅ <b>LIMIT IP DIUBAH</b>\n• Sekarang: "
+           f"<b>{'♾ Unlimited' if new_lim <= 0 else str(new_lim) + ' IP'}</b>\n"
+           "────────────────────────────\n")
+    await msg.answer(txt + build_mandiri_text(acc, conn_srv(acc)), parse_mode="HTML",
+                     reply_markup=mandiri_kb(acc, True))
 
 @router.callback_query(F.data == "del_acc_menu")
 async def cb_del_acc_menu(cb: CallbackQuery):
