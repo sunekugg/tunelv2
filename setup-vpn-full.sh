@@ -5567,7 +5567,8 @@ async def cb_my_accounts(cb: CallbackQuery):
         _lim_lbl = "Unlimited" if _lim <= 0 else f"{_lim} IP"
         # SSH dihitung PID (sesi), Xray (vmess/vless/trojan) dihitung IP — jangan campur.
         _is_ssh = (r["protocol"] == "ssh")
-        _n = _pids if _is_ssh else len(_ips)
+        # Xray: last_ips bisa basi setelah user logout — hanya dihitung kalau sesi masih aktif.
+        _n = _pids if _is_ssh else (len(_ips) if _pids > 0 else 0)
         _unit = "PID" if _is_ssh else "IP"
         _login = (f"🟢 <b>{_n} {_unit}</b>" if _n > 0 else f"⚪ <b>0 {_unit}</b>")
         lines.append(
@@ -5655,7 +5656,7 @@ def build_mandiri_text(acc, srv):
     ips_n = len([x for x in (acc["last_ips"] or "").split(",") if x.strip()])
     # SSH: hitungan PID saja. Xray: hitungan IP saja.
     _is_ssh = (acc["protocol"] == "ssh")
-    _n, _unit = (active_n, "PID") if _is_ssh else (ips_n, "IP")
+    _n, _unit = (active_n, "PID") if _is_ssh else ((ips_n if active_n > 0 else 0), "IP")
     _cnt = f"{_n} {_unit}"
     if int(acc["locked_until"] or 0) > now:
         sess = (f"🔴 TERKUNCI sampai {datetime.fromtimestamp(acc['locked_until']).strftime('%H:%M WIB')}"
