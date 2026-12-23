@@ -1516,7 +1516,54 @@ def _ip_lbl(v):
         return "Unlimited"
     return "Unlimited" if n <= 0 else f"{n} IP"
 
-def format_ssh_html(host, user, passwd, bug_host="bug.com", ip_limit=2, exp_str="-"):
+def node_slowdns_info(srv_row) -> dict:
+    """Baca stack SlowDNS yang BENAR-BENAR jalan di node lewat SSH.
+    Tidak memasang, tidak me-restart, tidak mematikan unit apa pun (aman untuk node
+    yang sudah punya stack sendiri seperti sc-1forcr)."""
+    out = {"ok": False, "proc": "", "ns": "", "upstream": "", "pub": "", "pubfile": "", "error": ""}
+    if not srv_row or srv_row["is_local"] == 1:
+        return out
+    cmd = (
+        'P=$(pgrep -f "dnstt-server|slowdns-server|vaydns-server" | head -1); '
+        'if [ -z "$P" ]; then echo NOPROC; exit 0; fi; '
+        'echo "CMD=$(tr "\\0" " " < /proc/$P/cmdline)"; '
+        'K=$(tr "\\0" "\n" < /proc/$P/cmdline | grep -m1 "server.key$"); '
+        'echo "KEY=$K"; '
+        'if [ -n "$K" ]; then echo "PUB=$(cat "$(dirname "$K")/server.pub" 2>/dev/null)"; fi'
+    )
+    try:
+        ssh = connect_remote_ssh(srv_row, timeout=10)
+        try:
+            code, out_s, err_s = exec_ssh_sync(ssh, cmd, timeout=20)
+        finally:
+            ssh.close()
+    except Exception as e:
+        out["error"] = str(e)[:160]
+        return out
+    if "NOPROC" in out_s:
+        out["error"] = "tidak ada proses slowdns/dnstt di node"
+        return out
+    vals = {}
+    for ln in out_s.splitlines():
+        if "=" in ln:
+            k, _, v = ln.partition("=")
+            vals[k.strip()] = v.strip()
+    toks = (vals.get("CMD") or "").split()
+    out["proc"] = os.path.basename(toks[0]) if toks else ""
+    for i, t in enumerate(toks):
+        if t.startswith("ns-") or t.startswith("ns."):
+            out["ns"] = t
+            if i + 1 < len(toks) and ":" in toks[i + 1]:
+                out["upstream"] = toks[i + 1]
+            break
+    out["pubfile"] = (os.path.dirname(vals["KEY"]) + "/server.pub") if vals.get("KEY") else ""
+    out["pub"] = (vals.get("PUB") or "").strip()
+    out["ok"] = bool(out["pub"]) and bool(out["ns"])
+    if not out["ok"] and not out["error"]:
+        out["error"] = "PUB/NS tidak terbaca dari cmdline proses"
+    return out
+
+def format_ssh_html(host, user, passwd, bug_host="bug.com", ip_limit=2, exp_str="-", sd_ns=None, sd_pub=None):
     h = html.escape
     # Baca public key SlowDNS + NS domain dari server (fallback "-" bila belum terpasang)
     slowdns_pubkey = "-"
@@ -1535,6 +1582,11 @@ def format_ssh_html(host, user, passwd, bug_host="bug.com", ip_limit=2, exp_str=
             slowdns_pubkey = h(_f.read().strip())
     except Exception:
         pass
+    # Override per-server (node yang punya stack SlowDNS sendiri)
+    if sd_ns:
+        slowdns_ns = sd_ns
+    if sd_pub:
+        slowdns_pubkey = h(sd_pub)
     top_box = (
         "————————————————————————————————————\n"
         "            SSH/Dropbear\n"
@@ -4299,6 +4351,8 @@ def init_db():
             "ALTER TABLE servers ADD COLUMN max_bw_gb INTEGER DEFAULT 1000",
             "ALTER TABLE servers ADD COLUMN speed_mbps INTEGER DEFAULT 0",
             "ALTER TABLE servers ADD COLUMN ipv4 TEXT DEFAULT ''",
+            "ALTER TABLE servers ADD COLUMN sd_ns TEXT DEFAULT ''",
+            "ALTER TABLE servers ADD COLUMN sd_pub TEXT DEFAULT ''",
         ):
             try:
                 conn.execute(alter_sql)
@@ -4498,6 +4552,8 @@ class FormState(StatesGroup):
     sd_ns_input = State()
     sd_pub_input = State()
     adm_restore_wait = State()
+    sd_node_ns_input = State()
+    sd_node_pub_input = State()
 
 bot = Bot(token=BOT_TOKEN)
 dp = Dispatcher()
@@ -4712,7 +4768,12 @@ def build_account_details_and_kb(acc_row, srv_row, back_target="back_home"):
 
     kb_rows = []
     if proto == "ssh":
-        out_html = engine.format_ssh_html(host, uname, secret, bug_host=bug_host, ip_limit=ip_limit, exp_str=exp_display)
+        _keys = srv_row.keys() if hasattr(srv_row, "keys") else []
+        out_html = engine.format_ssh_html(
+            host, uname, secret, bug_host=bug_host, ip_limit=ip_limit, exp_str=exp_display,
+            sd_ns=((srv_row["sd_ns"] or None) if "sd_ns" in _keys else None),
+            sd_pub=((srv_row["sd_pub"] or None) if "sd_pub" in _keys else None),
+        )
         p_ws = "GET / HTTP/1.1[crlf]Host: [host][crlf]Connection: Upgrade[crlf]User-Agent: [ua][crlf]Upgrade: websocket[crlf][crlf]"
         p_enh = f"PATCH / HTTP/1.1[crlf]Host: [host][crlf]Host: {bug_host}[crlf]Connection: Upgrade[crlf]User-Agent: [ua][crlf]Upgrade: websocket[crlf][crlf]"
         kb_rows.extend([
@@ -6715,6 +6776,7 @@ async def cb_adm_slowdns_udp(cb: CallbackQuery):
         [InlineKeyboardButton(text="🌐 Regenerate Unit NS (Domain Baru)", callback_data="sd_act:regen_ns")],
         [InlineKeyboardButton(text="🌐 Ganti NS Domain", callback_data="sd_act:set_ns"),
          InlineKeyboardButton(text="🔑 Set PUB Key Manual", callback_data="sd_act:set_pub")],
+        [InlineKeyboardButton(text="🖥️ SlowDNS per Node (baca stack yang jalan)", callback_data="sd_nodes")],
         [InlineKeyboardButton(text="🔁 Restart SlowDNS", callback_data="sd_act:restart_sd")],
         [InlineKeyboardButton(text="🔁 Restart UDP-Custom", callback_data="sd_act:restart_uc")],
         [InlineKeyboardButton(text="🔁 Restart UDPGW (badvpn)", callback_data="sd_act:restart_ug")],
@@ -7043,6 +7105,182 @@ async def msg_adm_restore(msg: Message, state: FSMContext):
         "<i>Akun yang dipulihkan hanya ada di DB. Untuk mencabut/membuat ulang user di OS/Xray "
         "pakai panel akun (Reset Sesi) atau install ulang stack.</i>",
         parse_mode="HTML", reply_markup=admin_menu_kb())
+
+# --- SlowDNS PER NODE (opsi A: baca stack yang sudah jalan, tanpa pasang/matikan) ---
+def _sd_local_info():
+    out = {"ok": True, "proc": "slowdns-server (host lokal)",
+           "ns": get_setting("slowdns_ns", f"ns-{DEFAULT_DOMAIN}"), "upstream": "127.0.0.1:10015",
+           "pub": "", "pubfile": "/etc/slowdns/server.pub", "error": ""}
+    try:
+        with open("/etc/slowdns/server.pub") as f:
+            out["pub"] = f.read().strip()
+    except Exception as e:
+        out["error"] = str(e)[:120]
+    return out
+
+def _sd_srv_field(srv, key):
+    try:
+        return (srv[key] or "") if key in srv.keys() else ""
+    except Exception:
+        return ""
+
+def _sd_node_text_kb(srv):
+    info = _sd_local_info() if srv["is_local"] == 1 else engine.node_slowdns_info(srv)
+    sid = srv["id"]
+    s_ns, s_pub = _sd_srv_field(srv, "sd_ns"), _sd_srv_field(srv, "sd_pub")
+    mark_ns = "✅" if s_ns and s_ns == info["ns"] else ("⚠️" if s_ns else "—")
+    mark_pub = "✅" if s_pub and s_pub == info["pub"] else ("⚠️" if s_pub else "—")
+    txt = (
+        f"🖥️ <b>SLOWDNS — {html.escape(srv['name'] or '-')}</b>\n"
+        "────────────────────────────\n"
+        f"• Host : <code>{html.escape(srv['host'] or '-')}</code>"
+        f"{' (lokal)' if srv['is_local'] == 1 else ' · IP ' + html.escape(srv['ipv4'] or '-')}\n"
+        f"• Proses (live) : <code>{html.escape(info['proc'] or '-')}</code>\n"
+        f"• NS live       : <code>{html.escape(info['ns'] or '-')}</code>\n"
+        f"• Upstream      : <code>{html.escape(info['upstream'] or '-')}</code>\n"
+        f"• PUB live      : <code>{html.escape(info['pub'] or '-')}</code>\n"
+        f"• File PUB      : <code>{html.escape(info['pubfile'] or '-')}</code>\n"
+        "────────────────────────────\n"
+        f"• NS tersimpan  : {mark_ns} <code>{html.escape(s_ns or '-')}</code>\n"
+        f"• PUB tersimpan : {mark_pub} <code>{html.escape(s_pub or '-')}</code>\n"
+        "────────────────────────────\n"
+        + (f"⚠️ <i>{html.escape(info['error'])}</i>\n" if info.get("error") else "")
+        + "<i>Tombol di bawah hanya membaca/menyimpan data — tidak memasang atau mematikan service di node.</i>"
+    )
+    kb = InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="🔄 Baca dari Node & Simpan", callback_data=f"sd_node_sync:{sid}")],
+        [InlineKeyboardButton(text="🌐 Set NS", callback_data=f"sd_node_ns:{sid}"),
+         InlineKeyboardButton(text="🔑 Set PUB", callback_data=f"sd_node_pub:{sid}")],
+        [InlineKeyboardButton(text="⬅️ Pilih Server Lain", callback_data="sd_nodes")],
+    ])
+    return txt, kb
+
+@router.callback_query(F.data == "sd_nodes")
+async def cb_sd_nodes(cb: CallbackQuery):
+    if not is_admin(cb.from_user.id):
+        return
+    with db_conn() as conn:
+        rows = conn.execute("SELECT * FROM servers ORDER BY is_local DESC, id ASC").fetchall()
+    kb = []
+    for s in rows:
+        icon = "🏠" if s["is_local"] == 1 else "🖥️"
+        kb.append([InlineKeyboardButton(
+            text=f"{icon} {s['name']} ({s['host']})", callback_data=f"sd_node:{s['id']}")])
+    kb.append([InlineKeyboardButton(text="⬅️ Kembali", callback_data="adm_slowdns_udp")])
+    await safe_edit_Basic(cb, "<b>PILIH SERVER — SLOWDNS</b>\n────────────────────────────\n"
+                              "Pilih server untuk melihat stack SlowDNS yang benar-benar berjalan:",
+                          reply_markup=InlineKeyboardMarkup(inline_keyboard=kb))
+
+@router.callback_query(F.data.startswith("sd_node:"))
+async def cb_sd_node(cb: CallbackQuery):
+    if not is_admin(cb.from_user.id):
+        return
+    sid = int(cb.data.split(":")[1])
+    with db_conn() as conn:
+        srv = conn.execute("SELECT * FROM servers WHERE id=?", (sid,)).fetchone()
+    if not srv:
+        await cb.answer("Server tidak ditemukan.", show_alert=True); return
+    await cb.answer("⏳ Membaca node...")
+    txt, kb = await asyncio.to_thread(_sd_node_text_kb, srv)
+    await safe_edit_Basic(cb, txt, parse_mode="HTML", reply_markup=kb)
+
+@router.callback_query(F.data.startswith("sd_node_sync:"))
+async def cb_sd_node_sync(cb: CallbackQuery):
+    if not is_admin(cb.from_user.id):
+        return
+    sid = int(cb.data.split(":")[1])
+    with db_conn() as conn:
+        srv = conn.execute("SELECT * FROM servers WHERE id=?", (sid,)).fetchone()
+    if not srv:
+        await cb.answer("Server tidak ditemukan.", show_alert=True); return
+    info = await asyncio.to_thread(_sd_local_info if srv["is_local"] == 1 else engine.node_slowdns_info, srv)
+    if not info.get("ns") and not info.get("pub"):
+        await cb.answer(f"Gagal baca node: {info.get('error') or 'data kosong'}", show_alert=True)
+        return
+    with db_conn() as conn:
+        conn.execute("UPDATE servers SET sd_ns=?, sd_pub=? WHERE id=?",
+                     (info.get("ns") or "", info.get("pub") or "", sid))
+        conn.commit()
+        srv = conn.execute("SELECT * FROM servers WHERE id=?", (sid,)).fetchone()
+    log_activity("SD_NODE_SYNC", f"{srv['name']}: NS={info.get('ns')} PUB={info.get('pub','')[:12]}...")
+    await cb.answer("✅ NS & PUB dari node disimpan.")
+    txt, kb = await asyncio.to_thread(_sd_node_text_kb, srv)
+    await safe_edit_Basic(cb, txt, parse_mode="HTML", reply_markup=kb)
+
+@router.callback_query(F.data.startswith("sd_node_ns:"))
+async def cb_sd_node_ns(cb: CallbackQuery, state: FSMContext):
+    if not is_admin(cb.from_user.id):
+        return
+    sid = int(cb.data.split(":")[1])
+    await state.clear()
+    await state.update_data(sd_node_id=sid)
+    await state.set_state(FormState.sd_node_ns_input)
+    await safe_edit_Basic(
+        cb, f"🌐 <b>SET NS — SERVER #{sid}</b>\n────────────────────────────\n"
+            "Kirim NS SlowDNS untuk server ini, contoh <code>ns-hyper.domainkamu.com</code>.\n"
+            "<i>Hanya menyimpan ke database untuk profil akun. Service di node TIDAK diubah.</i>",
+        parse_mode="HTML",
+        reply_markup=InlineKeyboardMarkup(inline_keyboard=[[
+            InlineKeyboardButton(text="⬅️ Batal", callback_data=f"sd_node:{sid}")]]))
+
+@router.message(FormState.sd_node_ns_input)
+async def msg_sd_node_ns(msg: Message, state: FSMContext):
+    if not is_admin(msg.from_user.id):
+        await state.clear(); return
+    data = await state.get_data()
+    sid = data.get("sd_node_id")
+    ns = (msg.text or "").strip().lower().rstrip(".")
+    ns = re.sub(r"^[a-z]+://", "", ns).split("/")[0]
+    if not sid or not re.fullmatch(r"[a-z0-9][a-z0-9.\-]{2,250}[a-z0-9]", ns) or "." not in ns:
+        await msg.answer("⚠️ NS tidak valid. Contoh: <code>ns-hyper.domainkamu.com</code>", parse_mode="HTML")
+        return
+    await state.clear()
+    with db_conn() as conn:
+        conn.execute("UPDATE servers SET sd_ns=? WHERE id=?", (ns, sid))
+        conn.commit()
+        srv = conn.execute("SELECT * FROM servers WHERE id=?", (sid,)).fetchone()
+    if not srv:
+        await msg.answer("❌ Server tidak ditemukan.", reply_markup=admin_menu_kb()); return
+    log_activity("SD_NODE_NS", f"{srv['name']}: NS={ns}")
+    txt, kb = await asyncio.to_thread(_sd_node_text_kb, srv)
+    await msg.answer(txt, parse_mode="HTML", reply_markup=kb)
+
+@router.callback_query(F.data.startswith("sd_node_pub:"))
+async def cb_sd_node_pub(cb: CallbackQuery, state: FSMContext):
+    if not is_admin(cb.from_user.id):
+        return
+    sid = int(cb.data.split(":")[1])
+    await state.clear()
+    await state.update_data(sd_node_id=sid)
+    await state.set_state(FormState.sd_node_pub_input)
+    await safe_edit_Basic(
+        cb, f"🔑 <b>SET PUB — SERVER #{sid}</b>\n────────────────────────────\n"
+            "Kirim public key SlowDNS (64 karakter hex) milik node ini.\n"
+            "<i>Hanya disimpan ke database untuk profil akun; key di node tidak diubah.</i>",
+        parse_mode="HTML",
+        reply_markup=InlineKeyboardMarkup(inline_keyboard=[[
+            InlineKeyboardButton(text="⬅️ Batal", callback_data=f"sd_node:{sid}")]]))
+
+@router.message(FormState.sd_node_pub_input)
+async def msg_sd_node_pub(msg: Message, state: FSMContext):
+    if not is_admin(msg.from_user.id):
+        await state.clear(); return
+    data = await state.get_data()
+    sid = data.get("sd_node_id")
+    pub = (msg.text or "").strip().lower()
+    if not sid or not re.fullmatch(r"[0-9a-f]{64}", pub):
+        await msg.answer("⚠️ PUB harus 64 karakter hex (0-9, a-f).", parse_mode="HTML")
+        return
+    await state.clear()
+    with db_conn() as conn:
+        conn.execute("UPDATE servers SET sd_pub=? WHERE id=?", (pub, sid))
+        conn.commit()
+        srv = conn.execute("SELECT * FROM servers WHERE id=?", (sid,)).fetchone()
+    if not srv:
+        await msg.answer("❌ Server tidak ditemukan.", reply_markup=admin_menu_kb()); return
+    log_activity("SD_NODE_PUB", f"{srv['name']}: PUB={pub[:12]}...")
+    txt, kb = await asyncio.to_thread(_sd_node_text_kb, srv)
+    await msg.answer(txt, parse_mode="HTML", reply_markup=kb)
 
 @router.callback_query(F.data.startswith("svc_act:"))
 async def cb_svc_act(cb: CallbackQuery):
