@@ -11444,14 +11444,11 @@ async def unlock_and_expiry_worker():
                             try:
                                 await bot.send_message(
                                     _r["user_id"],
-                                    f"🔴 <b>AKUN EXPIRED</b> 🔴\n"
-                                    f"❀ ━━━━━━━━━━━━━━━ ❀\n"
-                                    f"👤 <b>Username</b>: <code>{html.escape(_r['username'])}</code>\n"
-                                    f"⚡ <b>Protokol</b>: {_proto.upper()}\n"
-                                    f"🌐 <b>Server</b>  : <code>{html.escape(_host)}</code>\n"
-                                    f"📅 <b>Expired</b> : {_exp_str}\n"
-                                    f"❀ ━━━━━━━━━━━━━━━ ❀\n"
-                                    f"💬 Hubungi admin untuk perpanjang.",
+                                    f"<code>DOMAIN : {html.escape(_host)}\n"
+                                    f"ISP    : {html.escape(_isp)}</code>\n"
+                                    f"{_lbl}\n"
+                                    f"{html.escape(_r['username'])} | {_exp_str}\n"
+                                    f"Total : 1",
                                     parse_mode="HTML"
                                 )
                             except Exception:
