@@ -1529,7 +1529,13 @@ def node_slowdns_info(srv_row) -> dict:
         'echo "CMD=$(tr "\\0" " " < /proc/$P/cmdline)"; '
         'K=$(tr "\\0" "\n" < /proc/$P/cmdline | grep -m1 "server.key$"); '
         'echo "KEY=$K"; '
-        'if [ -n "$K" ]; then echo "PUB=$(cat "$(dirname "$K")/server.pub" 2>/dev/null)"; fi'
+        'if [ -n "$K" ]; then echo "PUB=$(cat "$(dirname "$K")/server.pub" 2>/dev/null)"; fi; '
+        'echo "UNIT53=$(sed -n "s|.*/||p" /proc/$P/cgroup 2>/dev/null | head -1)"; '
+        'for u in slowdns udp-custom udpgw; do systemctl cat "$u.service" >/dev/null 2>&1 || { printf "U_%s=-\\n" "$u"; continue; }; '
+        'printf "U_%s=" "$u"; systemctl is-active "$u" 2>/dev/null || true; echo; done; '
+        'echo "BIN=$(command -v slowdns-server || true)"; '
+        'L=$(systemctl list-units --state=running --no-legend --plain "*udpgw*" 2>/dev/null | head -1); echo "UGUNIT=${L%% *}"; '
+        'C=$(systemctl list-units --state=running --no-legend --plain "udp-custom*" 2>/dev/null | head -1); echo "UCUNIT=${C%% *}"'
     )
     try:
         ssh = connect_remote_ssh(srv_row, timeout=10)
@@ -1558,10 +1564,74 @@ def node_slowdns_info(srv_row) -> dict:
             break
     out["pubfile"] = (os.path.dirname(vals["KEY"]) + "/server.pub") if vals.get("KEY") else ""
     out["pub"] = (vals.get("PUB") or "").strip()
+    out["keyfile"] = vals.get("KEY") or ""
+    out["udp53_unit"] = vals.get("UNIT53") or ""
+    out["bin"] = vals.get("BIN") or ""
+    out["units"] = {u: (vals.get("U_" + u) or "-") for u in ("slowdns", "udp-custom", "udpgw")}
+    out["ug_unit"] = (vals.get("UGUNIT") or "").strip()
+    out["uc_unit"] = (vals.get("UCUNIT") or "").strip()
     out["ok"] = bool(out["pub"]) and bool(out["ns"])
     if not out["ok"] and not out["error"]:
         out["error"] = "PUB/NS tidak terbaca dari cmdline proses"
     return out
+
+def node_service_action(srv_row, unit: str) -> str:
+    """Restart satu unit di node (dipanggil hanya dari tombol admin). Return status akhir."""
+    unit = re.sub(r"[^A-Za-z0-9@._-]", "", (unit or "").replace(".service", ""))
+    if not unit:
+        return "unit-kosong"
+    if not srv_row or srv_row["is_local"] == 1:
+        run_cmd(f"systemctl restart {unit}")
+        return (run_cmd(f"systemctl is-active {unit}").stdout or "").strip() or "dead"
+    try:
+        ssh = connect_remote_ssh(srv_row, timeout=10)
+        try:
+            _, out_s, err_s = exec_ssh_sync(
+                ssh, f"systemctl restart {unit} 2>&1; sleep 1; systemctl is-active {unit} 2>/dev/null || true",
+                timeout=40)
+        finally:
+            ssh.close()
+        st = [l for l in out_s.splitlines() if l.strip() in ("active", "inactive", "failed", "activating", "deactivating")]
+        return st[-1] if st else (out_s.strip().splitlines()[-1][:60] if out_s.strip() else (err_s or "?"))
+    except Exception as e:
+        return f"error: {str(e)[:60]}"
+
+def node_regen_key(srv_row) -> tuple:
+    """Generate keypair SlowDNS di node — hanya kalau node memakai binary+key milik bot.
+    Stack asing (mis. sc-1forcr) ditolak supaya kunci milik stack itu tidak tertimpa."""
+    info = node_slowdns_info(srv_row)
+    if not info.get("ok") and not info.get("keyfile"):
+        return False, info.get("error") or "stack SlowDNS tidak terdeteksi"
+    keyfile = info.get("keyfile") or ""
+    if "/etc/slowdns/server.key" not in keyfile:
+        return False, f"node memakai stack asing ({info.get('proc')} · {keyfile or '-'}), generate key tidak diizinkan"
+    if not info.get("bin"):
+        return False, "binary slowdns-server tidak ada di node"
+    unit = info.get("udp53_unit") or "slowdns.service"
+    try:
+        ssh = connect_remote_ssh(srv_row, timeout=10)
+        try:
+            _, out_s, err_s = exec_ssh_sync(ssh, (
+                "rm -f /etc/slowdns/server.key /etc/slowdns/server.pub; "
+                f"/usr/local/bin/slowdns-server -gen-key -privkey-file /etc/slowdns/server.key "
+                "-pubkey-file /etc/slowdns/server.pub && chmod 600 /etc/slowdns/server.key; "
+                f"systemctl restart {unit} 2>&1; sleep 1; "
+                "echo PUB=$(cat /etc/slowdns/server.pub 2>/dev/null); "
+                f"echo ST=$(systemctl is-active {unit} 2>/dev/null || true)"
+            ), timeout=60)
+        finally:
+            ssh.close()
+    except Exception as e:
+        return False, str(e)[:80]
+    pub, st = "", ""
+    for ln in out_s.splitlines():
+        if ln.startswith("PUB="):
+            pub = ln.split("=", 1)[1].strip()
+        elif ln.startswith("ST="):
+            st = ln.split("=", 1)[1].strip()
+    if len(pub) == 64:
+        return True, f"PUB={pub} · {unit}={st or '?'}"
+    return False, (err_s or out_s or "gagal generate key")[:120]
 
 def format_ssh_html(host, user, passwd, bug_host="bug.com", ip_limit=2, exp_str="-", sd_ns=None, sd_pub=None):
     h = html.escape
@@ -6774,16 +6844,42 @@ async def cb_adm_slowdns_udp(cb: CallbackQuery):
         "━━━━━━━━━━━━━━━━━━━━━━\n"
         f"<b>PUBLIC KEY</b>:\n<code>{html.escape(pub)}</code>"
     )
+    # --- node tambahan: status + akses kelola (fitur sama seperti host lokal) ---
+    node_lines, node_btns = [], []
+    try:
+        with db_conn() as conn:
+            nodes = conn.execute("SELECT * FROM servers WHERE is_local=0 ORDER BY id ASC").fetchall()
+    except Exception:
+        nodes = []
+    for s in nodes:
+        info = await asyncio.to_thread(engine.node_slowdns_info, s)
+        u = info.get("units") or {}
+        node_lines.append(
+            f"\n<b>🖥️ {html.escape(s['name'] or '-')}</b> "
+            f"(<code>{html.escape(s['ipv4'] or s['host'] or '-')}</code>)\n"
+            f"• Proses : <code>{html.escape(info.get('proc') or '-')}</code>\n"
+            f"• NS     : <code>{html.escape(info.get('ns') or '-')}</code>\n"
+            f"• UDP :53 unit : <code>{html.escape(info.get('udp53_unit') or '-')}</code>\n"
+            f"• slowdns/udp-custom/udpgw : {html.escape(u.get('slowdns', '-'))}/"
+            f"{html.escape(u.get('udp-custom', '-'))}/{html.escape(u.get('udpgw', '-'))}\n"
+            f"• PUB    : <code>{html.escape(info.get('pub') or '-')}</code>"
+            + (f"\n⚠️ <i>{html.escape(info['error'])}</i>" if info.get("error") else "")
+        )
+        node_btns.append([InlineKeyboardButton(
+            text=f"⚙️ Kelola {s['name']} (NS/PUB/Restart)", callback_data=f"sd_node:{s['id']}")])
+    if node_lines:
+        txt += "\n━━━━━━━━━━━━━━━━━━━━━━\n<b>NODE TAMBAHAN</b>" + "".join(node_lines)
     kb = InlineKeyboardMarkup(inline_keyboard=[
         [InlineKeyboardButton(text="🔑 Generate Public Key Baru", callback_data="sd_act:regen")],
         [InlineKeyboardButton(text="🌐 Regenerate Unit NS (Domain Baru)", callback_data="sd_act:regen_ns")],
         [InlineKeyboardButton(text="🌐 Ganti NS Domain", callback_data="sd_act:set_ns"),
          InlineKeyboardButton(text="🔑 Set PUB Key Manual", callback_data="sd_act:set_pub")],
-        [InlineKeyboardButton(text="🖥️ SlowDNS per Node (baca stack yang jalan)", callback_data="sd_nodes")],
+        [InlineKeyboardButton(text="🖥️ Pilih Node Lain", callback_data="sd_nodes")],
         [InlineKeyboardButton(text="🔁 Restart SlowDNS", callback_data="sd_act:restart_sd")],
         [InlineKeyboardButton(text="🔁 Restart UDP-Custom", callback_data="sd_act:restart_uc")],
         [InlineKeyboardButton(text="🔁 Restart UDPGW (badvpn)", callback_data="sd_act:restart_ug")],
         [InlineKeyboardButton(text="🧹 Reset iptables & Restart Semua", callback_data="sd_act:restart_all")],
+        *node_btns,
         [InlineKeyboardButton(text="⬅️ Kembali ke Panel Admin", callback_data="admin_home")]
     ])
     await safe_edit_Basic(cb, txt, parse_mode="HTML", reply_markup=kb)
@@ -7150,12 +7246,34 @@ def _sd_node_text_kb(srv):
         + (f"⚠️ <i>{html.escape(info['error'])}</i>\n" if info.get("error") else "")
         + "<i>Tombol di bawah hanya membaca/menyimpan data — tidak memasang atau mematikan service di node.</i>"
     )
-    kb = InlineKeyboardMarkup(inline_keyboard=[
+    units = info.get("units") or {}
+    u53 = (info.get("udp53_unit") or "").replace(".service", "")
+    kb_rows = [
         [InlineKeyboardButton(text="🔄 Baca dari Node & Simpan", callback_data=f"sd_node_sync:{sid}")],
         [InlineKeyboardButton(text="🌐 Set NS", callback_data=f"sd_node_ns:{sid}"),
          InlineKeyboardButton(text="🔑 Set PUB", callback_data=f"sd_node_pub:{sid}")],
-        [InlineKeyboardButton(text="⬅️ Pilih Server Lain", callback_data="sd_nodes")],
-    ])
+    ]
+    if srv["is_local"] != 1:
+        act_row = []
+        if u53:
+            act_row.append(InlineKeyboardButton(
+                text=f"🔁 Restart {u53} (:53)", callback_data=f"sdn_act:{sid}:{u53}"))
+        kb_rows.append(act_row or [InlineKeyboardButton(
+            text="🔁 Restart SlowDNS", callback_data=f"sdn_act:{sid}:slowdns")])
+        row2 = []
+        uc_unit = (info.get("uc_unit") or "").replace(".service", "")
+        ug_unit = (info.get("ug_unit") or "").replace(".service", "")
+        if uc_unit:
+            row2.append(InlineKeyboardButton(
+                text=f"🔁 Restart {uc_unit}", callback_data=f"sdn_act:{sid}:{uc_unit}"))
+        if ug_unit:
+            row2.append(InlineKeyboardButton(
+                text=f"🔁 Restart {ug_unit}", callback_data=f"sdn_act:{sid}:{ug_unit}"))
+        if row2:
+            kb_rows.append(row2)
+        kb_rows.append([InlineKeyboardButton(text="🔑 Generate Keypair (stack bot)", callback_data=f"sdn_regen:{sid}")])
+    kb_rows.append([InlineKeyboardButton(text="⬅️ Pilih Server Lain", callback_data="sd_nodes")])
+    kb = InlineKeyboardMarkup(inline_keyboard=kb_rows)
     return txt, kb
 
 @router.callback_query(F.data == "sd_nodes")
@@ -7173,6 +7291,45 @@ async def cb_sd_nodes(cb: CallbackQuery):
     await safe_edit_Basic(cb, "<b>PILIH SERVER — SLOWDNS</b>\n────────────────────────────\n"
                               "Pilih server untuk melihat stack SlowDNS yang benar-benar berjalan:",
                           reply_markup=InlineKeyboardMarkup(inline_keyboard=kb))
+
+@router.callback_query(F.data.startswith("sdn_act:"))
+async def cb_sdn_act(cb: CallbackQuery):
+    if not is_admin(cb.from_user.id):
+        return
+    _, sid_s, unit = (cb.data.split(":", 2) + ["", ""])[:3]
+    sid = int(sid_s)
+    with db_conn() as conn:
+        srv = conn.execute("SELECT * FROM servers WHERE id=?", (sid,)).fetchone()
+    if not srv:
+        await cb.answer("Server tidak ditemukan.", show_alert=True); return
+    await cb.answer(f"⏳ Restart {unit} di {srv['name']}...")
+    st = await asyncio.to_thread(engine.node_service_action, srv, unit)
+    log_activity("SD_NODE_ACT", f"{srv['name']}: restart {unit} -> {st}")
+    await cb.answer(f"{unit}: {st}", show_alert=True)
+    txt, kb = await asyncio.to_thread(_sd_node_text_kb, srv)
+    await safe_edit_Basic(cb, txt, parse_mode="HTML", reply_markup=kb)
+
+@router.callback_query(F.data.startswith("sdn_regen:"))
+async def cb_sdn_regen(cb: CallbackQuery):
+    if not is_admin(cb.from_user.id):
+        return
+    sid = int(cb.data.split(":")[1])
+    with db_conn() as conn:
+        srv = conn.execute("SELECT * FROM servers WHERE id=?", (sid,)).fetchone()
+    if not srv:
+        await cb.answer("Server tidak ditemukan.", show_alert=True); return
+    await cb.answer("🔑 Generate keypair di node...")
+    ok, detail = await asyncio.to_thread(engine.node_regen_key, srv)
+    log_activity("SD_NODE_REGEN", f"{srv['name']}: {'OK' if ok else 'GAGAL'} {detail[:80]}")
+    await cb.answer(("✅ " if ok else "⚠️ ") + detail[:180], show_alert=True)
+    if ok:
+        info = await asyncio.to_thread(engine.node_slowdns_info, srv)
+        with db_conn() as conn:
+            conn.execute("UPDATE servers SET sd_pub=? WHERE id=?", (info.get("pub") or "", sid))
+            conn.commit()
+            srv = conn.execute("SELECT * FROM servers WHERE id=?", (sid,)).fetchone()
+    txt, kb = await asyncio.to_thread(_sd_node_text_kb, srv)
+    await safe_edit_Basic(cb, txt, parse_mode="HTML", reply_markup=kb)
 
 @router.callback_query(F.data.startswith("sd_node:"))
 async def cb_sd_node(cb: CallbackQuery):
