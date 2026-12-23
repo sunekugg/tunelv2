@@ -4495,6 +4495,9 @@ class FormState(StatesGroup):
     admin_new_owner = State()
     mandiri_extend = State()
     mandiri_iplimit = State()
+    sd_ns_input = State()
+    sd_pub_input = State()
+    adm_restore_wait = State()
 
 bot = Bot(token=BOT_TOKEN)
 dp = Dispatcher()
@@ -4946,6 +4949,25 @@ def get_current_main_domain() -> str:
         if row and row["host"]:
             return row["host"]
     return DEFAULT_DOMAIN
+
+WELCOME_PRESET_KEREN = (
+    "╭━━━〔 ✦ SUNEK VPN ✦ 〕━━━╮\n"
+    "┃  🎉 <b>SELAMAT DATANG</b>\n"
+    "╰━━━━━━━━━━━━━━━━━━━━━━━╯\n"
+    "╭─〔 📡 SERVER INFO 〕\n"
+    "│ 🌐 Domain : <code>{domain}</code>\n"
+    "│ 📍 Lokasi : {lokasi}\n"
+    "│ 🏢 ISP    : {isp}\n"
+    "╰──────────────────\n"
+    "╭─〔 ⚡ LAYANAN 〕\n"
+    "│ 🎫 Buat akun  : {kuota_buat}\n"
+    "│ ⏳ Aktif akun : {aktif_akun}\n"
+    "│ 🖥 Server     : {server}\n"
+    "│ 📊 Status     : {status_bot}\n"
+    "╰──────────────────\n"
+    "🔐 <b>Pilih menu di bawah untuk mulai.</b>\n"
+    "💬 Butuh bantuan? Hubungi admin."
+)
 
 def format_welcome_caption(user_id: int) -> str:
     now = int(time.time())
@@ -5773,6 +5795,8 @@ async def cb_del_acc_menu(cb: CallbackQuery):
             text=f"{'🔒 Terkunci' if lock else '🗑'} {r['username']} ({r['protocol'].upper()})",
             callback_data=f"del_req:{r['id']}"
         )])
+    if is_admin(cb.from_user.id):
+        kb.append([InlineKeyboardButton(text="🗑 Hapus SEMUA Akun (admin)", callback_data="adm_del_all_menu")])
     kb.append([
         InlineKeyboardButton(text="👤 Akun Saya", callback_data="my_accounts"),
         InlineKeyboardButton(text="🏠 Menu Utama", callback_data="back_home")
@@ -6391,6 +6415,10 @@ async def cb_adm_cat_tools(cb: CallbackQuery, state: FSMContext = None):
             InlineKeyboardButton(text="📋 Log Aktivitas", callback_data="adm_logs")
         ],
         [
+            InlineKeyboardButton(text="💾 Backup Semua Akun", callback_data="adm_backup_acc"),
+            InlineKeyboardButton(text="♻️ Restore Akun", callback_data="adm_restore_acc")
+        ],
+        [
             InlineKeyboardButton(text="🤖 Ganti Bot (Token & Owner ID)", callback_data="adm_bot_switch")
         ]
     ]
@@ -6632,7 +6660,7 @@ async def cb_adm_slowdns_udp(cb: CallbackQuery):
         "<b>MANAJEMEN SlowDNS & UDP-Custom</b>\n━━━━━━━━━━━━━━━━━━━━━━\n"
         f"• <b>SlowDNS (multi-record)</b> : {s_sd}\n"
         f"• <b>UDP-Custom</b>       : {s_uc}\n"
-        f"• <b>NS</b>              : <code>ns-{html.escape(DEFAULT_DOMAIN)}</code>\n"
+        f"• <b>NS</b>              : <code>{html.escape(get_setting('slowdns_ns', 'ns-' + DEFAULT_DOMAIN))}</code>\n"
         f"• <b>SlowDNS Port</b>    : <code>53, 5300</code>\n"
         f"• <b>UDP-Custom</b>      : <code>1-65535</code>\n"
         f"• <b>UDPGW Port</b>      : <code>7300</code>\n"
@@ -6642,6 +6670,8 @@ async def cb_adm_slowdns_udp(cb: CallbackQuery):
     kb = InlineKeyboardMarkup(inline_keyboard=[
         [InlineKeyboardButton(text="🔑 Generate Public Key Baru", callback_data="sd_act:regen")],
         [InlineKeyboardButton(text="🌐 Regenerate Unit NS (Domain Baru)", callback_data="sd_act:regen_ns")],
+        [InlineKeyboardButton(text="🌐 Ganti NS Domain", callback_data="sd_act:set_ns"),
+         InlineKeyboardButton(text="🔑 Set PUB Key Manual", callback_data="sd_act:set_pub")],
         [InlineKeyboardButton(text="🔁 Restart SlowDNS", callback_data="sd_act:restart_sd")],
         [InlineKeyboardButton(text="🔁 Restart UDP-Custom", callback_data="sd_act:restart_uc")],
         [InlineKeyboardButton(text="🔁 Restart UDPGW (badvpn)", callback_data="sd_act:restart_ug")],
@@ -6702,12 +6732,12 @@ async def cb_sd_regenservice(cb: CallbackQuery):
     if not is_admin(cb.from_user.id):
         return
     def _regen():
-        # Regenerate slowdns.service dari DOMAIN terkini di config.env, lalu restart
-        dom = DEFAULT_DOMAIN
+        # Regenerate slowdns.service dari NS tersimpan (setting slowdns_ns), lalu restart
+        dom = get_setting("slowdns_ns", f"ns-{DEFAULT_DOMAIN}")
         unit = (
             "[Unit]\nDescription=SlowDNS dnstt Server\nAfter=network.target\n\n"
             "[Service]\n"
-            f"ExecStart=/usr/local/bin/slowdns-server -udp :5300 -privkey-file /etc/slowdns/server.key -mtu 1232 ns-{dom} 127.0.0.1:10015\n"
+            f"ExecStart=/usr/local/bin/slowdns-server -udp :5300 -privkey-file /etc/slowdns/server.key -mtu 1232 {dom} 127.0.0.1:10015\n"
             "Restart=on-failure\nRestartSec=3\n\n"
             "[Install]\nWantedBy=multi-user.target\n"
         )
@@ -6717,7 +6747,259 @@ async def cb_sd_regenservice(cb: CallbackQuery):
         os.system("systemctl restart slowdns")
         return dom
     dom = await asyncio.to_thread(_regen)
-    await cb.answer(f"✅ slowdns.service di-regenerate untuk ns-{dom} & di-restart.", show_alert=False)
+    await cb.answer(f"✅ slowdns.service di-regenerate untuk {dom} & di-restart.", show_alert=False)
+
+def _sd_write_unit(ns: str) -> str:
+    unit = (
+        "[Unit]\nDescription=SlowDNS dnstt Server\nAfter=network.target\n\n"
+        "[Service]\n"
+        f"ExecStart=/usr/local/bin/slowdns-server -udp :5300 -privkey-file /etc/slowdns/server.key -mtu 1232 {ns} 127.0.0.1:10015\n"
+        "Restart=on-failure\nRestartSec=3\n\n"
+        "[Install]\nWantedBy=multi-user.target\n"
+    )
+    with open("/etc/systemd/system/slowdns.service", "w") as f:
+        f.write(unit)
+    engine.run_cmd("systemctl daemon-reload")
+    engine.run_cmd("systemctl restart slowdns")
+    return (engine.run_cmd("systemctl is-active slowdns").stdout or "").strip() or "dead"
+
+@router.callback_query(F.data == "sd_act:set_ns")
+async def cb_sd_set_ns(cb: CallbackQuery, state: FSMContext):
+    if not is_admin(cb.from_user.id):
+        return
+    await state.clear()
+    await state.set_state(FormState.sd_ns_input)
+    cur = get_setting("slowdns_ns", f"ns-{DEFAULT_DOMAIN}")
+    await safe_edit_Basic(
+        cb,
+        "🌐 <b>GANTI NS DOMAIN SLOWDNS</b>\n"
+        "────────────────────────────\n"
+        f"• NS sekarang: <code>{html.escape(cur)}</code>\n\n"
+        "Kirim nama NS baru, contoh <code>ns-sd.domainkamu.com</code>.\n"
+        "<i>Unit slowdns.service ditulis ulang dengan NS ini lalu service di-restart. "
+        "Pastikan record NS di DNS mengarah ke VPS ini.</i>",
+        parse_mode="HTML",
+        reply_markup=InlineKeyboardMarkup(inline_keyboard=[[
+            InlineKeyboardButton(text="⬅️ Batal", callback_data="adm_slowdns_udp")]]))
+
+@router.message(FormState.sd_ns_input)
+async def msg_sd_set_ns(msg: Message, state: FSMContext):
+    if not is_admin(msg.from_user.id):
+        await state.clear(); return
+    ns = (msg.text or "").strip().lower().rstrip(".")
+    ns = re.sub(r"^[a-z]+://", "", ns).split("/")[0]
+    if not re.fullmatch(r"[a-z0-9][a-z0-9.\-]{2,250}[a-z0-9]", ns) or "." not in ns:
+        await msg.answer("⚠️ NS tidak valid. Contoh: <code>ns-sd.domainkamu.com</code>", parse_mode="HTML")
+        return
+    await state.clear()
+    set_setting("slowdns_ns", ns)
+    st = await asyncio.to_thread(_sd_write_unit, ns)
+    log_activity("SLOWDNS_NS", f"NS diubah ke {ns} (admin {msg.from_user.id})")
+    await msg.answer(
+        f"✅ <b>NS SLOWDNS DIUBAH</b>\n• NS baru: <code>{html.escape(ns)}</code>\n"
+        f"• slowdns.service: <b>{html.escape(st)}</b>\n\n"
+        "<i>Jangan lupa: record NS di DNS harus mengarah ke IP VPS ini.</i>",
+        parse_mode="HTML", reply_markup=admin_menu_kb())
+
+@router.callback_query(F.data == "sd_act:set_pub")
+async def cb_sd_set_pub(cb: CallbackQuery, state: FSMContext):
+    if not is_admin(cb.from_user.id):
+        return
+    await state.clear()
+    await state.set_state(FormState.sd_pub_input)
+    cur = ""
+    try:
+        cur = open("/etc/slowdns/server.pub").read().strip()
+    except Exception:
+        pass
+    await safe_edit_Basic(
+        cb,
+        "🔑 <b>SET PUBLIC KEY SLOWDNS</b>\n"
+        "────────────────────────────\n"
+        f"• PUB sekarang: <code>{html.escape(cur or '-')}</code>\n\n"
+        "Kirim <b>public key</b> (64 karakter hex) dari stack SlowDNS yang mau dipakai.\n"
+        "<i>File lama otomatis dibackup. Private key tidak diubah.</i>",
+        parse_mode="HTML",
+        reply_markup=InlineKeyboardMarkup(inline_keyboard=[[
+            InlineKeyboardButton(text="⬅️ Batal", callback_data="adm_slowdns_udp")]]))
+
+@router.message(FormState.sd_pub_input)
+async def msg_sd_set_pub(msg: Message, state: FSMContext):
+    if not is_admin(msg.from_user.id):
+        await state.clear(); return
+    pub = (msg.text or "").strip().lower()
+    if not re.fullmatch(r"[0-9a-f]{64}", pub):
+        await msg.answer("⚠️ PUB harus 64 karakter hex (0-9, a-f).", parse_mode="HTML")
+        return
+    await state.clear()
+    def _write():
+        import shutil as _sh
+        try:
+            _sh.copy2("/etc/slowdns/server.pub", f"/etc/slowdns/server.pub.bak-{int(time.time())}")
+        except Exception:
+            pass
+        os.makedirs("/etc/slowdns", exist_ok=True)
+        with open("/etc/slowdns/server.pub", "w") as f:
+            f.write(pub + "\n")
+        os.chmod("/etc/slowdns/server.pub", 0o644)
+    try:
+        await asyncio.to_thread(_write)
+        ok = True
+    except Exception:
+        ok = False
+    log_activity("SLOWDNS_PUB", f"PUB diubah (admin {msg.from_user.id})")
+    await msg.answer(
+        f"{'✅ <b>PUB SLOWDNS DISIMPAN</b>' if ok else '⚠️ <b>GAGAL MENULIS PUB</b>'}\n"
+        f"<code>{html.escape(pub)}</code>\n\n"
+        "<i>Pakai key ini di profil HTTP Custom / client SlowDNS.</i>",
+        parse_mode="HTML", reply_markup=admin_menu_kb())
+
+# --- BACKUP & RESTORE SEMUA AKUN (+ banner SSH) ---
+ACC_BACKUP_TABLES = ("users", "servers", "accounts", "bug_presets")
+
+def _acc_backup_collect() -> dict:
+    data = {}
+    with db_conn() as conn:
+        for t in ACC_BACKUP_TABLES:
+            data[t] = [dict(r) for r in conn.execute(f"SELECT * FROM {t}").fetchall()]
+    try:
+        issue = open("/etc/issue.net", encoding="utf-8", errors="replace").read()
+    except Exception:
+        issue = ""
+    try:
+        pub = open("/etc/slowdns/server.pub", encoding="utf-8").read().strip()
+    except Exception:
+        pub = ""
+    return {
+        "app": "tunelv2", "ver": 1,
+        "created": datetime.now().strftime("%Y-%m-%d %H:%M:%S WIB"),
+        "issue_net": issue, "slowdns_pub": pub,
+        "slowdns_ns": get_setting("slowdns_ns", f"ns-{DEFAULT_DOMAIN}"),
+        "tables": data,
+    }
+
+def _acc_backup_apply(data: dict) -> dict:
+    counts, files = {}, {}
+    tables = data.get("tables") or {}
+    with db_conn() as conn:
+        for t in ACC_BACKUP_TABLES:
+            rows = tables.get(t) or []
+            if not rows:
+                counts[t] = 0
+                continue
+            have = {r[1] for r in conn.execute(f"PRAGMA table_info({t})").fetchall()}
+            cols = [c for c in rows[0].keys() if c in have]
+            if not cols:
+                counts[t] = 0
+                continue
+            sql = f"INSERT OR REPLACE INTO {t} ({','.join(cols)}) VALUES ({','.join(['?'] * len(cols))})"
+            n = 0
+            for r in rows:
+                try:
+                    conn.execute(sql, [r.get(c) for c in cols])
+                    n += 1
+                except Exception:
+                    pass
+            counts[t] = n
+        conn.commit()
+    if data.get("issue_net"):
+        try:
+            with open("/etc/issue.net", "w", encoding="utf-8") as f:
+                f.write(data["issue_net"][:60000])
+            files["issue_net"] = "ok"
+        except Exception as e:
+            files["issue_net"] = str(e)
+    pub = (data.get("slowdns_pub") or "").strip()
+    if re.fullmatch(r"[0-9a-fA-F]{64}", pub):
+        try:
+            with open("/etc/slowdns/server.pub", "w") as f:
+                f.write(pub.lower() + "\n")
+            files["slowdns_pub"] = "ok"
+        except Exception as e:
+            files["slowdns_pub"] = str(e)
+    ns = (data.get("slowdns_ns") or "").strip()
+    if ns:
+        set_setting("slowdns_ns", ns)
+        files["slowdns_ns"] = ns
+    return {"counts": counts, "files": files}
+
+@router.callback_query(F.data == "adm_backup_acc")
+async def cb_adm_backup_acc(cb: CallbackQuery):
+    if not is_admin(cb.from_user.id):
+        return
+    await cb.answer("⏳ Menyiapkan backup...")
+    data = await asyncio.to_thread(_acc_backup_collect)
+    path = f"/tmp/backup-akun-{datetime.now().strftime('%Y%m%d-%H%M%S')}.json"
+    with open(path, "w", encoding="utf-8") as f:
+        json.dump(data, f, ensure_ascii=False, indent=1)
+    c = data["tables"]
+    size_kb = max(1, os.path.getsize(path) // 1024)
+    await cb.message.answer_document(
+        FSInputFile(path, filename=os.path.basename(path)),
+        caption=(
+            "💾 <b>BACKUP SEMUA AKUN</b>\n"
+            "━━━━━━━━━━━━━━━━━━━━━━\n"
+            f"• Akun    : <b>{len(c['accounts'])}</b>\n"
+            f"• User    : <b>{len(c['users'])}</b>\n"
+            f"• Server  : <b>{len(c['servers'])}</b>\n"
+            f"• Bug     : <b>{len(c['bug_presets'])}</b>\n"
+            f"• Banner SSH (/etc/issue.net) : {'✅ ikut' if data['issue_net'] else '❌ kosong'}\n"
+            f"• SlowDNS PUB/NS : {'✅' if data['slowdns_pub'] else '-'}\n"
+            f"• Ukuran file : {size_kb} KB\n"
+            "━━━━━━━━━━━━━━━━━━━━━━\n"
+            "<i>Simpan file JSON ini. Restore lewat menu ♻️ Restore Akun.</i>"
+        ),
+        parse_mode="HTML",
+    )
+
+@router.callback_query(F.data == "adm_restore_acc")
+async def cb_adm_restore_acc(cb: CallbackQuery, state: FSMContext):
+    if not is_admin(cb.from_user.id):
+        return
+    await state.clear()
+    await state.set_state(FormState.adm_restore_wait)
+    await safe_edit_Basic(
+        cb,
+        "♻️ <b>RESTORE AKUN</b>\n"
+        "────────────────────────────\n"
+        "Kirim file <code>.json</code> hasil <b>💾 Backup Semua Akun</b> sebagai dokumen.\n\n"
+        "Data ditulis dengan <code>INSERT OR REPLACE</code> (ID dipertahankan): akun/user/server "
+        "yang sama akan ditimpa, yang baru ditambahkan. Banner SSH (/etc/issue.net), PUB &amp; NS "
+        "SlowDNS juga ikut dipulihkan.",
+        parse_mode="HTML",
+        reply_markup=InlineKeyboardMarkup(inline_keyboard=[[
+            InlineKeyboardButton(text="⬅️ Batal", callback_data="admin_home")]]))
+
+@router.message(FormState.adm_restore_wait)
+async def msg_adm_restore(msg: Message, state: FSMContext):
+    if not is_admin(msg.from_user.id):
+        await state.clear(); return
+    if not msg.document:
+        await msg.answer("⚠️ Kirim file JSON backup sebagai dokumen.", reply_markup=admin_menu_kb())
+        return
+    path = f"/tmp/restore-akun-{int(time.time())}.json"
+    try:
+        await bot.download(msg.document, destination=path)
+        data = json.load(open(path, encoding="utf-8"))
+        assert data.get("app") == "tunelv2" and data.get("tables"), "format bukan dari bot ini"
+    except Exception as e:
+        await msg.answer(f"❌ File tidak valid: <code>{html.escape(str(e))}</code>", parse_mode="HTML")
+        return
+    await state.clear()
+    res = await asyncio.to_thread(_acc_backup_apply, data)
+    log_activity("RESTORE_ACC", f"restore {res['counts']} oleh {msg.from_user.id}")
+    c = res["counts"]
+    await msg.answer(
+        "✅ <b>RESTORE SELESAI</b>\n━━━━━━━━━━━━━━━━━━━━━━\n"
+        f"• Akun    : <b>{c.get('accounts', 0)}</b>\n"
+        f"• User    : <b>{c.get('users', 0)}</b>\n"
+        f"• Server  : <b>{c.get('servers', 0)}</b>\n"
+        f"• Bug     : <b>{c.get('bug_presets', 0)}</b>\n"
+        f"• File    : {html.escape(json.dumps(res['files'], ensure_ascii=False))}\n"
+        "━━━━━━━━━━━━━━━━━━━━━━\n"
+        "<i>Akun yang dipulihkan hanya ada di DB. Untuk mencabut/membuat ulang user di OS/Xray "
+        "pakai panel akun (Reset Sesi) atau install ulang stack.</i>",
+        parse_mode="HTML", reply_markup=admin_menu_kb())
 
 @router.callback_query(F.data.startswith("svc_act:"))
 async def cb_svc_act(cb: CallbackQuery):
@@ -8319,6 +8601,7 @@ async def cb_adm_welcome_cfg(cb: CallbackQuery, state: FSMContext):
             InlineKeyboardButton(text="🗑 Hapus Foto", callback_data="wel_act:del_photo"),
             InlineKeyboardButton(text="🔄 Reset Teks Default", callback_data="wel_act:reset_text")
         ],
+        [InlineKeyboardButton(text="✨ Pakai Preset Welcome Keren", callback_data="wel_act:preset_keren")],
         [InlineKeyboardButton(text="👁️ Tes Tampilan Welcome", callback_data="back_home")],
         [InlineKeyboardButton(text="⬅️ Kembali ke Panel Admin", callback_data="admin_home")]
     ])
@@ -8349,6 +8632,10 @@ async def cb_wel_act(cb: CallbackQuery, state: FSMContext):
             "• Video dipakai lebih dulu daripada foto saat welcome ditampilkan.",
             reply_markup=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="⬅️ Batal", callback_data="adm_welcome_cfg")]])
         )
+    elif act == "preset_keren":
+        set_setting("welcome_text", WELCOME_PRESET_KEREN)
+        await cb.answer("✅ Preset welcome keren dipasang.", show_alert=True)
+        await cb_adm_welcome_cfg(cb, state)
     elif act == "reset_text":
         set_setting("welcome_text", "")
         await cb.answer("✅ Teks Welcome dikembalikan ke format Default.", show_alert=True)
