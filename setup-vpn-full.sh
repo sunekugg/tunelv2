@@ -5561,10 +5561,19 @@ async def cb_my_accounts(cb: CallbackQuery):
             kb.append([InlineKeyboardButton(
                 text=f"📄 {r['username']} ({r['protocol'].upper()})",
                 callback_data=f"view_my:{r['id']}")])
+        _pids = int(r["active_sessions"] or 0)
+        _ips = [x for x in (r["last_ips"] or "").split(",") if x.strip()]
+        _lim = r["ip_limit"] or 0
+        _lim_lbl = "Unlimited" if _lim <= 0 else f"{_lim} IP"
+        _login = (f"🟢 <b>{_pids} PID</b> · <b>{len(_ips)} IP</b>" if _pids > 0
+                  else "⚪ <b>0 PID</b> · <b>0 IP</b>")
+        if _ips:
+            _login += f" <i>({html.escape(', '.join(_ips[:3]))}{'…' if len(_ips) > 3 else ''})</i>"
         lines.append(
             f"• <code>{html.escape(r['username'])}</code> ({r['protocol'].upper()}) — <b>{html.escape(srv_lbl)}</b>\n"
             f"  Status : {status_lbl}\n"
-            f"  Limit  : {'Unlimited' if (r['ip_limit'] or 0) <= 0 else str(r['ip_limit']) + ' IP'} | Exp: {exp_dt}"
+            f"  Login  : {_login} | limit {_lim_lbl}\n"
+            f"  Exp    : {exp_dt}"
         )
     kb.append([InlineKeyboardButton(text="🛠️ Kelola Akun Mandiri", callback_data="mandiri_pick")])
     kb.append([InlineKeyboardButton(text="⬅️ Kembali ke Menu Utama", callback_data="back_home")])
@@ -5642,12 +5651,14 @@ def build_mandiri_text(acc, srv):
     active_n = int(acc["active_sessions"] or 0)
     lim = int(acc["ip_limit"] or 0)
     lim_lbl = "Unlimited" if lim == 0 else f"{lim} IP"
+    ips_n = len([x for x in (acc["last_ips"] or "").split(",") if x.strip()])
     if int(acc["locked_until"] or 0) > now:
-        sess = f"🔴 TERKUNCI sampai {datetime.fromtimestamp(acc['locked_until']).strftime('%H:%M WIB')}"
+        sess = (f"🔴 TERKUNCI sampai {datetime.fromtimestamp(acc['locked_until']).strftime('%H:%M WIB')}"
+                f" · {active_n} PID · {ips_n} IP")
     elif active_n > 0:
-        sess = f"🟢 Online ({active_n}/{lim_lbl})"
+        sess = f"🟢 Online · {active_n} PID · {ips_n} IP (limit {lim_lbl})"
     else:
-        sess = f"⚪ Offline (0/{lim_lbl})"
+        sess = f"⚪ Offline · 0 PID · 0 IP (limit {lim_lbl})"
     try:
         used_b = int(engine.account_usage_bytes(acc["username"], acc["protocol"], srv) or 0)
     except Exception:
