@@ -10525,6 +10525,11 @@ async def unlock_and_expiry_worker():
 async def main():
     init_db()
     await asyncio.to_thread(seed_bot_ms)
+    try:  # menu "/start" muncul di samping kolom chat (tombol Menu)
+        from aiogram.types import BotCommand
+        await bot.set_my_commands([BotCommand(command="start", description="Mulai / Buka Menu")])
+    except Exception as e:
+        print(f"[cmds] set_my_commands gagal: {e}")
     asyncio.create_task(scanner_multi_login_worker())
     asyncio.create_task(unlock_and_expiry_worker())
     asyncio.create_task(login_report_scheduler_worker())
