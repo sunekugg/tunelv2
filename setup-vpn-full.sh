@@ -11422,17 +11422,16 @@ async def unlock_and_expiry_worker():
                     for (_proto, _host, _ip, _isp, _exp), _rows in removed_groups.items():
                         _exp_str = time.strftime("%Y-%m-%d", time.gmtime(int(_exp) + 7 * 3600))
                         if _proto == "ssh":
-                            _lbl = "SSH/Dropbear/OpenVPN Account Expired"
+                            _lbl = "SSH/Dropbear Account Expired"
                         else:
                             _lbl = f"{_proto.upper()} Account Expired"
-                        _lines = "\n".join(f"✓ {_r['username']} | {_exp_str}" for _r in _rows)
+                        _lines = "\n".join(f"{html.escape(_r['username'])} | {_exp_str}" for _r in _rows)
                         _grp_txt = (
                             f"<code>DOMAIN : {html.escape(_host)}\n"
                             f"ISP    : {html.escape(_isp)}</code>\n"
-                            f"<blockquote><b>{_lbl}</b></blockquote>\n"
+                            f"{_lbl}\n"
                             f"{_lines}\n"
-                            f"❀ ━━━━━━━━━━━━━━━ ❀\n"
-                            f"<b>Total : {len(_rows)}</b>"
+                            f"Total : {len(_rows)}"
                         )
                         _grp_id = get_setting("group_chat_id", "").strip()
                         if _grp_id:
