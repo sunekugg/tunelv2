@@ -5019,29 +5019,23 @@ async def send_welcome_screen(msg_or_cb, user_id: int, is_callback: bool = False
     video_id = get_setting("welcome_video", "").strip()
 
     if video_id:
-        # Video pendek diprioritaskan di atas foto (diatur dari panel admin).
+        # Video diprioritaskan di atas foto (diatur dari panel admin).
+        # Video dikirim TANPA caption: caption selalu font kecil & lebarnya mengikuti bubble
+        # video, jadi teks welcome + menu dikirim sebagai pesan teks terpisah agar selebar panel.
         if not is_callback:
             try:
-                await msg_or_cb.answer_video(video=video_id, caption=caption, parse_mode="HTML", reply_markup=kb)
-                return
+                await msg_or_cb.answer_video(video=video_id)
             except Exception:
                 pass
             await msg_or_cb.answer(caption, parse_mode="HTML", reply_markup=kb)
         else:
             cb = msg_or_cb
-            if getattr(cb.message, "video", None):
-                try:
-                    await cb.message.edit_caption(caption=caption, parse_mode="HTML", reply_markup=kb)
-                    return
-                except Exception:
-                    pass
             try:
                 await cb.message.delete()
             except Exception:
                 pass
             try:
-                await cb.message.answer_video(video=video_id, caption=caption, parse_mode="HTML", reply_markup=kb)
-                return
+                await cb.message.answer_video(video=video_id)
             except Exception:
                 pass
             await cb.message.answer(caption, parse_mode="HTML", reply_markup=kb)
