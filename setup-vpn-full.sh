@@ -4426,6 +4426,7 @@ def init_db():
             "ALTER TABLE servers ADD COLUMN max_bw_gb INTEGER DEFAULT 1000",
             "ALTER TABLE servers ADD COLUMN speed_mbps INTEGER DEFAULT 0",
             "ALTER TABLE servers ADD COLUMN ipv4 TEXT DEFAULT ''",
+            "ALTER TABLE accounts ADD COLUMN lock_reason TEXT DEFAULT ''",
             "ALTER TABLE servers ADD COLUMN sd_ns TEXT DEFAULT ''",
             "ALTER TABLE servers ADD COLUMN sd_pub TEXT DEFAULT ''",
         ):
@@ -11305,7 +11306,7 @@ async def scanner_multi_login_worker():
                                 jam_wib = datetime.fromtimestamp(until_ts).strftime("%H:%M WIB")
                                 if acc["protocol"] == "ssh": engine.lock_ssh_user(uname)
                                 else: engine.remove_xray_user(acc["protocol"], uname)
-                                conn.execute("UPDATE accounts SET locked_until=?, strike_count=0, violation_level=?, active_sessions=0 WHERE id=?", (until_ts, v_level, acc["id"]))
+                                conn.execute("UPDATE accounts SET locked_until=?, strike_count=0, violation_level=?, active_sessions=0, lock_reason='iplimit' WHERE id=?", (until_ts, v_level, acc["id"]))
                                 conn.execute("INSERT INTO activity_logs (ts, event, detail) VALUES (?, ?, ?)", (now, "AUTO_LOCK", f"{uname} dikunci {lock_mins}m ({len(ips)} IP)"))
                                 notifications.append({
                                     "user_id": acc["user_id"], "uname": uname, "proto": acc["protocol"].upper(),
@@ -11457,9 +11458,12 @@ async def unlock_and_expiry_worker():
                 # 2. AUTO-UNLOCK + AUTO-SINKRONISASI PASSWORD SSH / UUID XRAY OTOMATIS
                 #    Jika global_ip_lim == 0 (Unlimited IP), buka juga seluruh akun yang sedang terkunci!
                 if global_ip_lim == 0:
+                    # Unlimited global: bebas langsung HANYA untuk akun yang tidak punya limit IP
+                    # sendiri (supaya limit per-akun & kunci manual tidak ikut terhapus tiap 5 detik).
                     unlock_rows = conn.execute(
-                        "SELECT * FROM accounts WHERE locked_until > 0 AND expired_at > ?",
-                        (now,)
+                        "SELECT * FROM accounts WHERE locked_until > 0 AND expired_at > ? "
+                        "AND (ip_limit IS NULL OR ip_limit <= 0 OR locked_until <= ?)",
+                        (now, now)
                     ).fetchall()
                 else:
                     unlock_rows = conn.execute(
@@ -11474,7 +11478,7 @@ async def unlock_and_expiry_worker():
                         target_srv, r["protocol"], r["username"], r["secret"], False
                     )
                     conn.execute(
-                        "UPDATE accounts SET locked_until=0, strike_count=0, active_sessions=0, last_ips='' WHERE id=?",
+                        "UPDATE accounts SET locked_until=0, strike_count=0, active_sessions=0, last_ips='', lock_reason='' WHERE id=?",
                         (r["id"],)
                     )
                     conn.commit()
@@ -11558,7 +11562,7 @@ async def unlock_and_expiry_worker():
                                 target_srv, proto, uname, acc["secret"], True
                             )
                             conn.execute(
-                                "UPDATE accounts SET locked_until=?, strike_count=0, violation_level=? WHERE id=?",
+                                "UPDATE accounts SET locked_until=?, strike_count=0, violation_level=?, lock_reason='iplimit' WHERE id=?",
                                 (locked_until, v_level, acc["id"])
                             )
                             conn.commit()
