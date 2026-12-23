@@ -4627,6 +4627,7 @@ class FormState(StatesGroup):
     adm_restore_wait = State()
     sd_node_ns_input = State()
     sd_node_pub_input = State()
+    sd_node_name_input = State()
 
 bot = Bot(token=BOT_TOKEN)
 dp = Dispatcher()
@@ -5355,9 +5356,9 @@ def main_menu_kb(user_id: int):
         buttons.append([InlineKeyboardButton(text="⚙️ Panel Admin", callback_data="admin_home")])
     return InlineKeyboardMarkup(inline_keyboard=buttons)
 
-def _adm_shortcut_rows():
-    """Shortcut callback: semua submenu panel bisa dibuka langsung dari layar mana pun.
-    Handler & fungsi tetap sama; daftar di-dedup supaya tak ada callback/tombol ganda."""
+def _adm_shortcut_items():
+    """Daftar shortcut lengkap (semua submenu). Tidak ada yang dihapus — hanya tampilannya
+    dipindah ke satu halaman ⚡ Akses Cepat supaya keyboard tidak jadi 14 baris."""
     items = [
         ("🖥️ INFO VPS", "adm_info_vps"),
         ("🟢 Cek Online", "adm_online"),
@@ -5389,12 +5390,30 @@ def _adm_shortcut_rows():
     ]
     seen, uniq = set(), []
     for t, d in items:
-        if d in seen:  # jaga-jaga kalau daftar diedit manual
+        if d in seen:
             continue
         seen.add(d)
         uniq.append((t, d))
-    return [[InlineKeyboardButton(text=t, callback_data=d) for t, d in uniq[i:i + 2]]
-            for i in range(0, len(uniq), 2)]
+    return uniq
+
+def _adm_shortcut_rows():
+    """Ringkas: satu tombol ke halaman Akses Cepat (semua shortcut tetap ada di sana)."""
+    return [[InlineKeyboardButton(text="⚡ Akses Cepat (semua menu)", callback_data="adm_shortcuts")]]
+
+@router.callback_query(F.data == "adm_shortcuts")
+async def cb_adm_shortcuts(cb: CallbackQuery):
+    if not is_admin(cb.from_user.id):
+        return
+    items = _adm_shortcut_items()
+    kb = [[InlineKeyboardButton(text=t, callback_data=d) for t, d in items[i:i + 2]]
+          for i in range(0, len(items), 2)]
+    kb.append([InlineKeyboardButton(text="⬅️ Panel Admin", callback_data="admin_home")])
+    await safe_edit_Basic(
+        cb,
+        f"<b>⚡ AKSES CEPAT — SEMUA MENU ({len(items)})</b>\n"
+        "────────────────────────────\n"
+        "Semua submenu panel admin bisa dibuka langsung dari sini, tanpa lewat kategori.",
+        parse_mode="HTML", reply_markup=InlineKeyboardMarkup(inline_keyboard=kb))
 
 def _adm_sub_back(cb):
     return _adm_shortcut_rows() + [
@@ -7272,6 +7291,7 @@ def _sd_node_text_kb(srv):
         if row2:
             kb_rows.append(row2)
         kb_rows.append([InlineKeyboardButton(text="🔑 Generate Keypair (stack bot)", callback_data=f"sdn_regen:{sid}")])
+    kb_rows.append([InlineKeyboardButton(text="✏️ Ubah Nama Server", callback_data=f"sd_node_rename:{sid}")])
     kb_rows.append([InlineKeyboardButton(text="⬅️ Pilih Server Lain", callback_data="sd_nodes")])
     kb = InlineKeyboardMarkup(inline_keyboard=kb_rows)
     return txt, kb
@@ -7330,6 +7350,53 @@ async def cb_sdn_regen(cb: CallbackQuery):
             srv = conn.execute("SELECT * FROM servers WHERE id=?", (sid,)).fetchone()
     txt, kb = await asyncio.to_thread(_sd_node_text_kb, srv)
     await safe_edit_Basic(cb, txt, parse_mode="HTML", reply_markup=kb)
+
+@router.callback_query(F.data.startswith("sd_node_rename:"))
+async def cb_sd_node_rename(cb: CallbackQuery, state: FSMContext):
+    if not is_admin(cb.from_user.id):
+        return
+    sid = int(cb.data.split(":")[1])
+    with db_conn() as conn:
+        srv = conn.execute("SELECT * FROM servers WHERE id=?", (sid,)).fetchone()
+    if not srv:
+        await cb.answer("Server tidak ditemukan.", show_alert=True); return
+    await state.clear()
+    await state.update_data(sd_node_id=sid)
+    await state.set_state(FormState.sd_node_name_input)
+    await safe_edit_Basic(
+        cb,
+        f"✏️ <b>UBAH NAMA SERVER #{sid}</b>\n"
+        "────────────────────────────\n"
+        f"• Nama sekarang: <b>{html.escape(srv['name'] or '-')}</b>\n"
+        f"• Host: <code>{html.escape(srv['host'] or '-')}</code>\n\n"
+        "Kirim nama baru (2–40 karakter). Hanya nama tampilan yang berubah — host, IP, dan "
+        "service tidak disentuh.",
+        parse_mode="HTML",
+        reply_markup=InlineKeyboardMarkup(inline_keyboard=[[
+            InlineKeyboardButton(text="⬅️ Batal", callback_data=f"sd_node:{sid}")]]))
+
+@router.message(FormState.sd_node_name_input)
+async def msg_sd_node_rename(msg: Message, state: FSMContext):
+    if not is_admin(msg.from_user.id):
+        await state.clear(); return
+    data = await state.get_data()
+    sid = data.get("sd_node_id")
+    name = re.sub(r"\s+", " ", (msg.text or "").strip())[:40]
+    if not sid or len(name) < 2:
+        await msg.answer("⚠️ Nama minimal 2 karakter. Kirim ulang.")
+        return
+    await state.clear()
+    with db_conn() as conn:
+        old = conn.execute("SELECT name FROM servers WHERE id=?", (sid,)).fetchone()
+        conn.execute("UPDATE servers SET name=? WHERE id=?", (name, sid))
+        conn.commit()
+        srv = conn.execute("SELECT * FROM servers WHERE id=?", (sid,)).fetchone()
+    if not srv:
+        await msg.answer("❌ Server tidak ditemukan.", reply_markup=admin_menu_kb()); return
+    log_activity("SERVER_RENAME", f"Server #{sid} '{(old['name'] if old else '')}' -> '{name}'", msg.from_user.id)
+    txt, kb = await asyncio.to_thread(_sd_node_text_kb, srv)
+    await msg.answer(f"✅ Nama server #{sid} diubah menjadi <b>{html.escape(name)}</b>.\n\n" + txt,
+                     parse_mode="HTML", reply_markup=kb)
 
 @router.callback_query(F.data.startswith("sd_node:"))
 async def cb_sd_node(cb: CallbackQuery):
