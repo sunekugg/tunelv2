@@ -5232,6 +5232,10 @@ def _adm_shortcut_rows():
         ("📋 Log Aktivitas", "adm_logs"),
         ("🎨 Tema Bot", "adm_theme_menu"),
         ("🩺 Auto-Heal", "adm_autoheal_menu"),
+        ("🔒 Pengaturan Lock", "adm_lock_cfg"),
+        ("⚙️ Durasi & Limit", "adm_limits_cfg"),
+        ("🔓 Unlock Limit IP", "adm_unlock_list"),
+        ("📊 Report Login", "adm_login_rep_menu"),
     ]
     return [[InlineKeyboardButton(text=t, callback_data=d) for t, d in items[i:i + 2]]
             for i in range(0, len(items), 2)]
