@@ -5222,23 +5222,45 @@ def main_menu_kb(user_id: int):
     return InlineKeyboardMarkup(inline_keyboard=buttons)
 
 def _adm_shortcut_rows():
-    """Shortcut callback: submenu dibuka langsung tanpa lewat kategori. Handler & fungsi tetap sama."""
+    """Shortcut callback: semua submenu panel bisa dibuka langsung dari layar mana pun.
+    Handler & fungsi tetap sama; daftar di-dedup supaya tak ada callback/tombol ganda."""
     items = [
-        ("🌐 SlowDNS", "adm_slowdns_udp"),
-        ("🖼️ Welcome", "adm_welcome_cfg"),
-        ("💾 Backup Akun", "adm_backup_acc"),
-        ("♻️ Restore Akun", "adm_restore_acc"),
+        ("🖥️ INFO VPS", "adm_info_vps"),
+        ("🟢 Cek Online", "adm_online"),
+        ("🤖 Status Bot", "adm_toggle_bot"),
+        ("🖥️ Multi-VPS", "adm_vps"),
+        ("🌍 Relay", "adm_relays"),
         ("👥 Kelola User", "adm_users"),
-        ("📋 Log Aktivitas", "adm_logs"),
-        ("🎨 Tema Bot", "adm_theme_menu"),
-        ("🩺 Auto-Heal", "adm_autoheal_menu"),
+        ("👑 Kelola Admin", "adm_admin_list"),
+        ("🏷️ Prefix Akun", "adm_prefix_menu"),
+        ("🔄 Reset Limit User", "adm_reset_all_quotas"),
+        ("🗑️ Hapus Semua Akun", "adm_del_all_menu"),
         ("🔒 Pengaturan Lock", "adm_lock_cfg"),
         ("⚙️ Durasi & Limit", "adm_limits_cfg"),
         ("🔓 Unlock Limit IP", "adm_unlock_list"),
         ("📊 Report Login", "adm_login_rep_menu"),
+        ("🎨 Tema Bot", "adm_theme_menu"),
+        ("🖼️ Welcome", "adm_welcome_cfg"),
+        ("🐞 Preset Bug", "adm_bugs_menu"),
+        ("📝 Banner HTML", "adm_banner_cfg"),
+        ("🌐 Change Domain", "adm_chg_domain_menu"),
+        ("⚙️ SlowDNS", "adm_slowdns_udp"),
+        ("📢 Wajib Join", "adm_group_cfg"),
+        ("📣 Broadcast", "adm_broadcast_menu"),
+        ("📦 Full Script", "adm_send_backup"),
+        ("📋 Log Aktivitas", "adm_logs"),
+        ("🩺 Auto-Heal", "adm_autoheal_menu"),
+        ("💾 Backup Akun", "adm_backup_acc"),
+        ("♻️ Restore Akun", "adm_restore_acc"),
     ]
-    return [[InlineKeyboardButton(text=t, callback_data=d) for t, d in items[i:i + 2]]
-            for i in range(0, len(items), 2)]
+    seen, uniq = set(), []
+    for t, d in items:
+        if d in seen:  # jaga-jaga kalau daftar diedit manual
+            continue
+        seen.add(d)
+        uniq.append((t, d))
+    return [[InlineKeyboardButton(text=t, callback_data=d) for t, d in uniq[i:i + 2]]
+            for i in range(0, len(uniq), 2)]
 
 def _adm_sub_back(cb):
     return _adm_shortcut_rows() + [
