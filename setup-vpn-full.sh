@@ -1939,6 +1939,8 @@ def scan_active_sessions():
     state["xray_recent"] = cleaned_recent
 
     pid_to_user = {}
+    # key = (src_ip, src_port): port saja bisa bentrok antar-service (sshd :22 vs dropbear :90)
+    # sehingga sesi akun bisa salah diatribusikan ke 'root'.
     port_to_ssh_user = {}
 
     if os.path.exists(DROPBEAR_LOG):
@@ -1948,7 +1950,7 @@ def scan_active_sessions():
             if m:
                 pid, uname, src_ip, src_port = m.group(1), m.group(2), m.group(3), m.group(4)
                 pid_to_user[pid] = uname
-                port_to_ssh_user[src_port] = uname
+                port_to_ssh_user[(src_ip, src_port)] = uname
 
     if os.path.exists("/var/log/auth.log"):
         auth_lines = run_cmd("tail -n 1500 /var/log/auth.log").stdout
@@ -1957,7 +1959,7 @@ def scan_active_sessions():
             if m_ssh:
                 pid, uname, src_ip, src_port = m_ssh.group(1), m_ssh.group(2), m_ssh.group(3), m_ssh.group(4)
                 pid_to_user[pid] = uname
-                port_to_ssh_user[src_port] = uname
+                port_to_ssh_user.setdefault((src_ip, src_port), uname)
 
     ss_ssh = run_cmd("ss -tnp '( sport = :90 or sport = :444 or sport = :22 )'").stdout
     for line in ss_ssh.splitlines():
@@ -1970,7 +1972,7 @@ def scan_active_sessions():
         peer_port = m_addr.group(2)
         pids = re.findall(r"pid=(\d+)", line)
 
-        uname = port_to_ssh_user.get(peer_port)
+        uname = port_to_ssh_user.get((peer_ip, peer_port))
         if not uname:
             for p in pids:
                 if p in pid_to_user:
