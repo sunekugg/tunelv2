@@ -11290,6 +11290,7 @@ async def scanner_multi_login_worker():
 
             with db_conn() as conn:
                 accs = conn.execute("SELECT * FROM accounts WHERE expired_at > ?", (now,)).fetchall()
+                _srvs = {x["id"]: x for x in conn.execute("SELECT * FROM servers").fetchall()}
                 for acc in accs:
                     uname = acc["username"]
                     if uname in active_map:
@@ -11308,10 +11309,16 @@ async def scanner_multi_login_worker():
                                 else: engine.remove_xray_user(acc["protocol"], uname)
                                 conn.execute("UPDATE accounts SET locked_until=?, strike_count=0, violation_level=?, active_sessions=0, lock_reason='iplimit' WHERE id=?", (until_ts, v_level, acc["id"]))
                                 conn.execute("INSERT INTO activity_logs (ts, event, detail) VALUES (?, ?, ?)", (now, "AUTO_LOCK", f"{uname} dikunci {lock_mins}m ({len(ips)} IP)"))
+                                _s = _srvs.get(acc["server_id"])
                                 notifications.append({
                                     "user_id": acc["user_id"], "uname": uname, "proto": acc["protocol"].upper(),
                                     "ip_cnt": len(ips), "ip_limit": acc["ip_limit"], "ips_str": ", ".join(ips),
-                                    "lock_mins": lock_mins, "jam_wib": jam_wib
+                                    "lock_mins": lock_mins, "jam_wib": jam_wib,
+                                    "host": (_s["host"] if _s else DEFAULT_DOMAIN),
+                                    "isp": ((_s["isp"] if _s and _s["isp"] else "-")),
+                                    "ips": ips,
+                                    "lock_hms": datetime.fromtimestamp(now).strftime("%H:%M:%S"),
+                                    "open_hms": datetime.fromtimestamp(until_ts).strftime("%H:%M:%S"),
                                 })
                             else:
                                 conn.execute("UPDATE accounts SET strike_count=? WHERE id=?", (new_strike, acc["id"]))
@@ -11324,17 +11331,16 @@ async def scanner_multi_login_worker():
             grp_id = get_setting("group_chat_id", "").strip()
             topic_id = get_int_setting("group_topic_id", 0, 0)
             for n in notifications:
+                _ip_events = [{"time": n["lock_hms"], "ip": ip} for ip in n["ips"]]
+                notif_txt = build_exact_multilogin_msg(
+                    "", n["host"], n["isp"], n["proto"], n["uname"],
+                    _ip_events, n["lock_hms"], n["open_hms"])
                 try:
-                    await bot.send_message(n["user_id"], f"Akun {n['uname']} dikunci {n['lock_mins']} menit karena login dari {n['ip_cnt']} IP. Otomatis aktif kembali pukul {n['jam_wib']}.")
+                    await bot.send_message(n["user_id"], notif_txt, parse_mode="HTML")
                 except Exception:
                     pass
                 if grp_id:
-                    notif_txt = (
-                        "PELANGGARAN MULTI-LOGIN TERDETEKSI\n"
-                        f"Username : {n['uname']} ({n['proto']})\nJumlah IP : {n['ip_cnt']} IP (Limit {n['ip_limit'] if (n['ip_limit'] or 0) > 0 else '∞'} IP)\n"
-                        f"Daftar IP : {n['ips_str']}\nDurasi Lock : {n['lock_mins']} Menit\nAktif Kembali : {n['jam_wib']}"
-                    )
-                    kwargs = {"chat_id": int(grp_id), "text": notif_txt}
+                    kwargs = {"chat_id": int(grp_id), "text": notif_txt, "parse_mode": "HTML"}
                     if topic_id > 0: kwargs["message_thread_id"] = topic_id
                     try: await bot.send_message(**kwargs)
                     except Exception: pass
