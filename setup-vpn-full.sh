@@ -5018,13 +5018,14 @@ async def send_welcome_screen(msg_or_cb, user_id: int, is_callback: bool = False
     photo_id = get_setting("welcome_photo", "").strip()
     video_id = get_setting("welcome_video", "").strip()
 
-    if video_id:
-        # Video diprioritaskan di atas foto (diatur dari panel admin).
-        # Video dikirim TANPA caption: caption selalu font kecil & lebarnya mengikuti bubble
-        # video, jadi teks welcome + menu dikirim sebagai pesan teks terpisah agar selebar panel.
-        # Anti-menumpuk: video welcome terakhir di chat ini dihapus dulu sebelum kirim yang baru.
-        chat_id = msg_or_cb.message.chat.id if is_callback else msg_or_cb.chat.id
-        prev_key = f"wlc_vid_{chat_id}"
+    media_id, is_video = (video_id, True) if video_id else ((photo_id, False) if photo_id else ("", False))
+
+    # Media (video/foto) dikirim TANPA caption: caption selalu font kecil & lebarnya mengikuti
+    # bubble media, jadi teks welcome + menu dikirim sebagai pesan teks terpisah agar selebar panel.
+    # Anti-menumpuk: media welcome terakhir di chat ini dihapus dulu sebelum kirim yang baru.
+    chat_id = msg_or_cb.message.chat.id if is_callback else msg_or_cb.chat.id
+    prev_key = f"wlc_media_{chat_id}"
+    if media_id:
         try:
             prev_id = int(str(get_setting(prev_key, "0") or "0"))
         except Exception:
@@ -5035,16 +5036,19 @@ async def send_welcome_screen(msg_or_cb, user_id: int, is_callback: bool = False
             except Exception:
                 pass
             set_setting(prev_key, 0)
-        target = msg_or_cb.message if is_callback else msg_or_cb
+
+    target = msg_or_cb.message if is_callback else msg_or_cb
+    if media_id:
         if is_callback:
             try:
                 await target.delete()
             except Exception:
                 pass
         try:
-            sent_v = await target.answer_video(video=video_id)
+            sent_m = await (target.answer_video(video=media_id) if is_video
+                            else target.answer_photo(photo=media_id))
             try:
-                set_setting(prev_key, sent_v.message_id)
+                set_setting(prev_key, sent_m.message_id)
             except Exception:
                 pass
         except Exception:
@@ -5052,40 +5056,18 @@ async def send_welcome_screen(msg_or_cb, user_id: int, is_callback: bool = False
         await target.answer(caption, parse_mode="HTML", reply_markup=kb)
         return
 
-    if not is_callback:
-        if photo_id:
-            try:
-                await msg_or_cb.answer_photo(photo=photo_id, caption=caption, parse_mode="HTML", reply_markup=kb)
-                return
-            except Exception:
-                pass
-        await msg_or_cb.answer(caption, parse_mode="HTML", reply_markup=kb)
-    else:
-        cb = msg_or_cb
-        if photo_id:
-            if cb.message.photo:
-                try:
-                    await cb.message.edit_caption(caption=caption, parse_mode="HTML", reply_markup=kb)
-                    return
-                except Exception:
-                    pass
-            try:
-                await cb.message.delete()
-            except Exception:
-                pass
-            await cb.message.answer_photo(photo=photo_id, caption=caption, parse_mode="HTML", reply_markup=kb)
-        else:
-            if cb.message.photo:
-                try:
-                    await cb.message.delete()
-                except Exception:
-                    pass
-                await cb.message.answer(caption, parse_mode="HTML", reply_markup=kb)
+    if is_callback:
+        try:
+            if getattr(target, "photo", None):
+                await target.delete()
+                await target.answer(caption, parse_mode="HTML", reply_markup=kb)
             else:
-                try:
-                    await cb.message.edit_text(caption, parse_mode="HTML", reply_markup=kb)
-                except Exception:
-                    pass
+                await target.edit_text(caption, parse_mode="HTML", reply_markup=kb)
+            return
+        except Exception:
+            pass
+    await target.answer(caption, parse_mode="HTML", reply_markup=kb)
+
 
 def sanitize_tg_html(text: str) -> str:
     if not text:
