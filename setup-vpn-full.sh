@@ -5565,10 +5565,11 @@ async def cb_my_accounts(cb: CallbackQuery):
         _ips = [x for x in (r["last_ips"] or "").split(",") if x.strip()]
         _lim = r["ip_limit"] or 0
         _lim_lbl = "Unlimited" if _lim <= 0 else f"{_lim} IP"
-        _login = (f"🟢 <b>{_pids} PID</b> · <b>{len(_ips)} IP</b>" if _pids > 0
-                  else "⚪ <b>0 PID</b> · <b>0 IP</b>")
-        if _ips:
-            _login += f" <i>({html.escape(', '.join(_ips[:3]))}{'…' if len(_ips) > 3 else ''})</i>"
+        # SSH dihitung PID (sesi), Xray (vmess/vless/trojan) dihitung IP — jangan campur.
+        _is_ssh = (r["protocol"] == "ssh")
+        _n = _pids if _is_ssh else len(_ips)
+        _unit = "PID" if _is_ssh else "IP"
+        _login = (f"🟢 <b>{_n} {_unit}</b>" if _n > 0 else f"⚪ <b>0 {_unit}</b>")
         lines.append(
             f"• <code>{html.escape(r['username'])}</code> ({r['protocol'].upper()}) — <b>{html.escape(srv_lbl)}</b>\n"
             f"  Status : {status_lbl}\n"
@@ -5652,13 +5653,17 @@ def build_mandiri_text(acc, srv):
     lim = int(acc["ip_limit"] or 0)
     lim_lbl = "Unlimited" if lim == 0 else f"{lim} IP"
     ips_n = len([x for x in (acc["last_ips"] or "").split(",") if x.strip()])
+    # SSH: hitungan PID saja. Xray: hitungan IP saja.
+    _is_ssh = (acc["protocol"] == "ssh")
+    _n, _unit = (active_n, "PID") if _is_ssh else (ips_n, "IP")
+    _cnt = f"{_n} {_unit}"
     if int(acc["locked_until"] or 0) > now:
         sess = (f"🔴 TERKUNCI sampai {datetime.fromtimestamp(acc['locked_until']).strftime('%H:%M WIB')}"
-                f" · {active_n} PID · {ips_n} IP")
-    elif active_n > 0:
-        sess = f"🟢 Online · {active_n} PID · {ips_n} IP (limit {lim_lbl})"
+                f" · {_cnt}")
+    elif _n > 0:
+        sess = f"🟢 Online · {_cnt} (limit {lim_lbl})"
     else:
-        sess = f"⚪ Offline · 0 PID · 0 IP (limit {lim_lbl})"
+        sess = f"⚪ Offline · 0 {_unit} (limit {lim_lbl})"
     try:
         used_b = int(engine.account_usage_bytes(acc["username"], acc["protocol"], srv) or 0)
     except Exception:
