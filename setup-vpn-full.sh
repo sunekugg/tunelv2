@@ -5022,23 +5022,34 @@ async def send_welcome_screen(msg_or_cb, user_id: int, is_callback: bool = False
         # Video diprioritaskan di atas foto (diatur dari panel admin).
         # Video dikirim TANPA caption: caption selalu font kecil & lebarnya mengikuti bubble
         # video, jadi teks welcome + menu dikirim sebagai pesan teks terpisah agar selebar panel.
-        if not is_callback:
+        # Anti-menumpuk: video welcome terakhir di chat ini dihapus dulu sebelum kirim yang baru.
+        chat_id = msg_or_cb.message.chat.id if is_callback else msg_or_cb.chat.id
+        prev_key = f"wlc_vid_{chat_id}"
+        try:
+            prev_id = int(str(get_setting(prev_key, "0") or "0"))
+        except Exception:
+            prev_id = 0
+        if prev_id:
             try:
-                await msg_or_cb.answer_video(video=video_id)
+                await bot.delete_message(chat_id, prev_id)
             except Exception:
                 pass
-            await msg_or_cb.answer(caption, parse_mode="HTML", reply_markup=kb)
-        else:
-            cb = msg_or_cb
+            set_setting(prev_key, 0)
+        target = msg_or_cb.message if is_callback else msg_or_cb
+        if is_callback:
             try:
-                await cb.message.delete()
+                await target.delete()
             except Exception:
                 pass
+        try:
+            sent_v = await target.answer_video(video=video_id)
             try:
-                await cb.message.answer_video(video=video_id)
+                set_setting(prev_key, sent_v.message_id)
             except Exception:
                 pass
-            await cb.message.answer(caption, parse_mode="HTML", reply_markup=kb)
+        except Exception:
+            pass
+        await target.answer(caption, parse_mode="HTML", reply_markup=kb)
         return
 
     if not is_callback:
