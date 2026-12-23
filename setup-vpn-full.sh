@@ -5221,8 +5221,25 @@ def main_menu_kb(user_id: int):
         buttons.append([InlineKeyboardButton(text="⚙️ Panel Admin", callback_data="admin_home")])
     return InlineKeyboardMarkup(inline_keyboard=buttons)
 
+def _adm_shortcut_rows():
+    """Shortcut callback: submenu dibuka langsung tanpa lewat kategori. Handler & fungsi tetap sama."""
+    items = [
+        ("🌐 SlowDNS", "adm_slowdns_udp"),
+        ("🖼️ Welcome", "adm_welcome_cfg"),
+        ("💾 Backup Akun", "adm_backup_acc"),
+        ("♻️ Restore Akun", "adm_restore_acc"),
+        ("👥 Kelola User", "adm_users"),
+        ("📋 Log Aktivitas", "adm_logs"),
+        ("🎨 Tema Bot", "adm_theme_menu"),
+        ("🩺 Auto-Heal", "adm_autoheal_menu"),
+    ]
+    return [[InlineKeyboardButton(text=t, callback_data=d) for t, d in items[i:i + 2]]
+            for i in range(0, len(items), 2)]
+
 def _adm_sub_back(cb):
-    return [[InlineKeyboardButton(text="⬅️ Kembali ke Panel Admin", callback_data="admin_home")]]
+    return _adm_shortcut_rows() + [
+        [InlineKeyboardButton(text="⬅️ Kembali ke Panel Admin", callback_data="admin_home")]
+    ]
 
 def admin_menu_kb():
     return InlineKeyboardMarkup(inline_keyboard=[
@@ -5241,7 +5258,7 @@ def admin_menu_kb():
         [
             InlineKeyboardButton(text="⬅️ Kembali ke Menu Utama", callback_data="back_home")
         ]
-    ])
+    ] + _adm_shortcut_rows())
 
 @router.message(Command("setbuat", "setcreate"))
 async def cmd_set_buat(msg: Message):
