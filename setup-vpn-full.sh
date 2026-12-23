@@ -4219,7 +4219,7 @@ import time
 import urllib.parse
 import urllib.request
 import uuid
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, time as _dtime
 import paramiko
 
 def _migrate_old_theme():
@@ -4303,6 +4303,13 @@ def bot_ms_label() -> str:
 # presisi tetap ditegakkan bot via worker (expired_at = unix timestamp).
 # =====================================================================
 _DUR_RE = re.compile(r"^\s*(\d{1,6})\s*([mhd]?)\s*$", re.IGNORECASE)
+
+def _end_of_day_ts(ts: int) -> int:
+    """Akhir hari (23:59:59) dari tanggal ts — dipakai agar masa aktif harian
+    berakhir di 00:00-an malam, bukan di jam akun dibuat."""
+    d = datetime.fromtimestamp(int(ts)).date()
+    return int(datetime.combine(d, _dtime(23, 59, 59)).timestamp())
+
 
 def parse_duration_min(raw) -> int | None:
     """Parse '30m'/'2h'/'1d'/'45' (default hari) -> total menit. None = invalid."""
@@ -5897,6 +5904,8 @@ async def msg_mandiri_extend(msg: Message, state: FSMContext):
         await msg.answer("❌ Akun tidak ditemukan.", reply_markup=admin_menu_kb()); return
     base = max(int(time.time()), int(acc["expired_at"] or 0))
     new_exp = 4102444800 if days == 0 else base + days * 86400
+    if days and days >= 1:
+        new_exp = _end_of_day_ts(new_exp)
     with db_conn() as conn:
         conn.execute("UPDATE accounts SET expired_at=?, locked_until=0 WHERE id=?", (new_exp, aid))
         conn.commit()
@@ -6362,6 +6371,8 @@ async def finalize_account_creation(msg_obj: Message, tg_user, srv, proto: str, 
             days = get_int_setting("default_days", 7, 1)
             dur_min_total = days * 1440
         exp_ts = now + (dur_min_total * 60) if dur_min_total > 0 else 4102444800
+        if dur_min_total >= 1440:  # >= 1 hari: berakhir 23:59:59 di tanggal terakhir
+            exp_ts = _end_of_day_ts(exp_ts)
         # SSH: OS (useradd -e) hanya terima tanggal -> dibulatkan ke atas ke hari berikutnya
         # agar akun permenit tak langsung kedaluwarsa di level OS pada hari itu.
         exp_ssh_date = (datetime.fromtimestamp(exp_ts) + timedelta(days=1)).strftime("%Y-%m-%d") if dur_min_total > 0 else datetime.fromtimestamp(exp_ts).strftime("%Y-%m-%d")
@@ -6443,20 +6454,25 @@ async def finalize_account_creation(msg_obj: Message, tg_user, srv, proto: str, 
                 u_tag = f"@{tg_user.username}" if tg_user.username else "-"
                 srv_isp = srv["isp"] if ("isp" in srv.keys() and srv["isp"]) else DEFAULT_ISP
                 exp_wib = datetime.fromtimestamp(exp_ts).strftime("%Y-%m-%d %H:%M") + " WIB" if isinstance(exp_ts, (int, float)) else html.escape(exp_display)
+                # Judul + satu blok mono (biar titik dua rata) + mention user yang bisa diklik.
+                # Label tetap di dalam <code> supaya titik dua rata; mention user
+                # ditempel di samping ID (harus di luar code agar bisa diklik).
+                _user_tail = (f' <a href="tg://user?id={user_id}">{html.escape(u_tag)}</a>'
+                              if tg_user.username else f' {html.escape(tg_user.first_name or "User")}')
                 grp_msg = (
                     "♻️ <b>AKUN BERHASIL DIBUAT</b> ♻️\n"
                     "❀ ━━━━━━━━━━━━━━━ ❀\n"
-                    f"👤 <b>Pemilik</b>  : {html.escape(tg_user.first_name or 'User')} ({html.escape(u_tag)})\n"
-                    f"🆔 <b>User ID</b>  : <code>{user_id}</code>\n"
-                    f"⚡ <b>Protokol</b> : <b>{proto.upper()}</b>\n"
-                    f"🔑 <b>Username</b> : <code>{html.escape(mask_str(uname))}</code>\n"
-                    f"🌐 <b>Server</b>   : <code>{html.escape(srv['host'])}</code>\n"
-                    f"🏢 <b>ISP</b>      : {html.escape(srv_isp)}\n"
-                    f"⏳ <b>Expired</b>  : <b>{exp_wib}</b>\n"
+                    f"<code>DOMAIN   : {html.escape(srv['host'])}</code>\n"
+                    f"<code>ISP      : {html.escape(srv_isp)}</code>\n"
+                    f"<code>PROTO    : {proto.upper()}</code>\n"
+                    f"<code>USER     : {user_id}</code>"
+                    + _user_tail + "\n"
+                    f"<code>USERNAME : {html.escape(mask_str(uname))}</code>\n"
+                    f"<code>EXPIRED  : {exp_wib}</code>\n"
                     "❀ ━━━━━━━━━━━━━━━ ❀"
                 )
                 kb_grp = InlineKeyboardMarkup(inline_keyboard=[[
-                    InlineKeyboardButton(text="🤖 Buat Akun Gratis", callback_data="back_home")
+                    InlineKeyboardButton(text="Buat Akun Gratis", callback_data="back_home")
                 ]])
                 kwargs = {
                     "chat_id": int(grp_id),
